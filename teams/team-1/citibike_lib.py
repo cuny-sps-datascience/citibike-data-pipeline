@@ -584,9 +584,11 @@ class StepTimer:
         import datetime as _dt
         if not self.rows:
             return pd.DataFrame()
-        df = pd.DataFrame(self.rows)
-        df["scope"], df["run_ts"], df["runtime"] = self.cfg.SCOPE, _dt.datetime.utcnow(), runtime_info()
-        (spark.createDataFrame(df, schema="notebook string, step string, seconds double, rows long, detail string, "
+        now, rt = _dt.datetime.utcnow(), runtime_info()
+        records = [(r["notebook"], r["step"], float(r["seconds"]), int(r["rows"]) if r["rows"] is not None else None,
+                    r["detail"], self.cfg.SCOPE, now, rt) for r in self.rows]      # plain Python values: missing rows -> NULL
+        df = pd.DataFrame(records, columns=["notebook", "step", "seconds", "rows", "detail", "scope", "run_ts", "runtime"])
+        (spark.createDataFrame(records, schema="notebook string, step string, seconds double, rows long, detail string, "
                                           "scope string, run_ts timestamp, runtime string")
               .write.mode("append").option("mergeSchema", "true").saveAsTable(self.cfg.T["run_timings"]))
         return df
@@ -595,6 +597,51 @@ class StepTimer:
 # ===========================================================================
 # Pandas-side modelling helpers (pure functions, unit-testable)
 # ===========================================================================
+def _weighted_ap(y_s, w, starts):
+    """Average precision on scores pre-sorted descending, with row weights; ties grouped like sklearn."""
+    pos_w = np.add.reduceat(w * y_s, starts)
+    all_w = np.add.reduceat(w, starts)
+    tp, n = np.cumsum(pos_w), np.cumsum(all_w)
+    if tp[-1] <= 0:
+        return np.nan
+    prec = np.divide(tp, n, out=np.zeros_like(tp), where=n > 0)
+    return float(np.sum(prec * pos_w) / tp[-1])
+
+
+def paired_bootstrap(y, p_new, p_old, block, n_boot: int = 200, seed: int = 622) -> dict:
+    """Point estimates and 95% CIs for ΔBrier and ΔPR-AUC (new − old), resampling whole blocks
+    (e.g. station-days) with the same draws for both models."""
+    from sklearn.metrics import average_precision_score, brier_score_loss
+    y = np.asarray(y, float); p_new = np.asarray(p_new, float); p_old = np.asarray(p_old, float)
+    b = pd.factorize(np.asarray(block))[0]; nb = b.max() + 1
+    r = np.random.default_rng(seed)
+    counts = np.stack([np.bincount(r.integers(0, nb, nb), minlength=nb) for _ in range(n_boot)]).astype(float)
+    se_d = np.bincount(b, (p_new - y) ** 2 - (p_old - y) ** 2, nb)
+    n_b = np.bincount(b, minlength=nb)
+    d_brier = (counts @ se_d) / (counts @ n_b)
+    prepared = []
+    for p in (p_new, p_old):
+        o = np.argsort(-p, kind="stable"); ps = p[o]
+        prepared.append((y[o], b[o], np.r_[0, np.flatnonzero(np.diff(ps)) + 1]))
+    d_ap = np.array([_weighted_ap(prepared[0][0], c[prepared[0][1]], prepared[0][2])
+                     - _weighted_ap(prepared[1][0], c[prepared[1][1]], prepared[1][2]) for c in counts])
+    q = lambda v: (float(np.nanpercentile(v, 2.5)), float(np.nanpercentile(v, 97.5)))
+    return {"d_brier": float(brier_score_loss(y, p_new) - brier_score_loss(y, p_old)), "d_brier_ci": q(d_brier),
+            "d_pr_auc": float(average_precision_score(y, p_new) - average_precision_score(y, p_old)),
+            "d_pr_auc_ci": q(d_ap)}
+
+
+def bootstrap_verdict(bs: dict) -> str:
+    """'better' / 'worse' / 'mixed' / 'no clear difference' from paired_bootstrap output."""
+    better = bs["d_brier_ci"][1] < 0 or bs["d_pr_auc_ci"][0] > 0
+    worse = bs["d_brier_ci"][0] > 0 or bs["d_pr_auc_ci"][1] < 0
+    if better and not worse:
+        return "better"
+    if worse and not better:
+        return "worse"
+    return "mixed" if better else "no clear difference"
+
+
 def compute_split(times: pd.Series, cfg=C) -> dict:
     tmax = pd.Timestamp(times.max())
     test_start = pd.Timestamp(cfg.TEST_START_UTC) if cfg.TEST_START_UTC else (tmax - pd.Timedelta(days=cfg.TEST_DAYS)).floor("D")
