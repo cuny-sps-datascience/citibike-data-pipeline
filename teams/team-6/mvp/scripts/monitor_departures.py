@@ -34,7 +34,8 @@ def evaluate_predictions(predictions, actuals, receipts, as_of):
     rows.loc[scored, "poisson_log_loss"] = poisson_log_loss(
         rows.loc[scored, "actual_departures"], rows.loc[scored, "predicted_departures"]
     )
-    rows["absolute_error"] = (rows.actual_departures.astype(float) - rows.predicted_departures).abs().where(scored)
+    rows["signed_error"] = (rows.predicted_departures - rows.actual_departures.astype(float)).where(scored)
+    rows["absolute_error"] = rows.signed_error.abs()
     rows["actual_departures"] = rows.actual_departures.where(scored)
     rows["evaluated_weight"] = rows.comparison_weight.where(scored)
     rows["weighted_loss"] = rows.poisson_log_loss * rows.evaluated_weight

@@ -1,6 +1,6 @@
-# Team 6 MVP — 6-station hourly departure forecast
+# Team 6 MVP — hourly station departure forecasts
 
-For the post-demo next-hour model, see [Databricks training, scoring, and source plan](databricks/README.md).
+For the 31-station deployment, start with the [PR #82 reviewer handoff](PR_82_HANDOFF.md) and [Databricks runbook](databricks/README.md). The original six-station demo is documented below.
 
 ## Station forecast web demo
 

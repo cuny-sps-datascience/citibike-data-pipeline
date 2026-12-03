@@ -12,12 +12,18 @@ The active Databricks entry points are [training](databricks/train_release_aware
 
 The 31-station September holdout has 20,819 matched station-hours. Weather LightGBM achieved MAE 2.111 departures/hour, compared with 2.139 for the training-only historical mean, 2.501 for calendar LightGBM, and 2.321 for cyclic Poisson. The paired raw-inventory comparison used 20,789 rows. Its RMSE improved from 3.369 to 3.305 while its MAE moved from 2.129 to 2.130 and weighted Poisson loss from 1.690 to 1.707. The expanded Databricks training run reproduced the local comparison. A separate live six-station test wrote to Delta and verified the pending-outcome path. [Databricks training](https://dbc-d00cbd4c-c74c.cloud.databricks.com/?o=7474644096185196#job/695743957231296/run/40868919428508) · [Delta readback](https://dbc-d00cbd4c-c74c.cloud.databricks.com/?o=7474644096185196#job/582123180340269/run/1058782886804035)
 
-## Research notebook follow-ups
+## Research notebook improvements
 
-1. Replay bounded saved forecasts as of a chosen time, showing issue and weather freshness and outcome status.
-2. Reuse count-error summaries for observed versus predicted departures and signed bias by local hour, station, and forecast precipitation.
-3. Select the latest issue in Spark before collecting dashboard data and use the prepared station geometry to plot demand and evidenced operating state.
-4. Reuse the release-aware evaluation across comparisons and test capacity fractions and short pre-issue inventory changes on identical rows.
+1. Replay bounded saved forecasts as of a chosen time, showing issue and weather freshness and outcome status. Spark selects the latest batch for each model version before collecting rows.
+2. Inspect count-error summaries and charts by New York hour, station, and forecast precipitation. Weather LightGBM beat the historical mean MAE at 18 of 31 stations and underforecast by 1.570 departures/hour across September's 4–7 p.m. target hours.
+3. Open the replay map to check predicted demand, missing forecasts, and the station states supported by issue-time evidence.
+4. Reproduce the inventory ablation using the shared monthly evaluator. On 20,736 matched September rows, capacity fractions and short changes reduced RMSE from 3.419 to 3.305, while MAE rose from 2.123 to 2.137 and weighted log loss rose from 1.671 to 1.716. Those results favor keeping the weather bundle for deployment.
+
+[Replay, diagnostics, and ablation commands](databricks/README.md#replay-and-error-diagnostics)
+
+The implementations adapt the shared notebooks' procedures to departure counts. [Prediction dashboard](../../../research-notebooks/3-prediction-dashboard.ipynb) · [Station-status EDA](../../../research-notebooks/1-station-status-eda.ipynb) · [Prediction maps](../../../research-notebooks/1-stockout-prediction-maps.ipynb)
+
+All 22 local tests passed, including the Spark replay cutoff test. A separate Databricks run saved and replayed 31 forecasts with fresh weather and plotted all 31 stations. All target hours were pending when inspected. [Databricks replay validation](https://dbc-d00cbd4c-c74c.cloud.databricks.com/?o=7474644096185196#job/462072130354742/run/674802601825896)
 
 ## Submission gaps
 

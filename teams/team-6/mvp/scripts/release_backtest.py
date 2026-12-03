@@ -149,6 +149,33 @@ def fit_booster_for_refit(train, validation, refit, features):
     return fit_lightgbm(refit, features, iterations=iterations), int(iterations)
 
 
+def monthly_folds(frame, start, end, as_of, min_train_days):
+    """Use only mature held-out months and fit using information available at month start."""
+    if min_train_days < 1:
+        raise ValueError("The initial training day minimum must be positive.")
+    held_out = frame.loc[frame.t_date.between(start, end)]
+    for month, test in held_out.groupby("target_month", sort=True):
+        cutoff = month_cutoff(month)
+        if cutoff >= as_of or not mature_mask(test, as_of).all():
+            continue
+        train, validation, refit, validation_month = fold_inputs(frame, cutoff, min_train_days)
+        details = {
+            "target_month": month, "fit_cutoff_utc": cutoff.isoformat(),
+            "validation_month": validation_month, "train_rows": len(train),
+            "validation_rows": len(validation), "refit_rows": len(refit),
+        }
+        yield test, train, validation, refit, details
+
+
+def score_booster_designs(test, train, validation, refit, designs):
+    scored = attach_curve(test, demand_curves(refit))
+    rounds = {}
+    for name, features in designs.items():
+        booster, rounds[name] = fit_booster_for_refit(train, validation, refit, features)
+        scored[f"pred_{name}"] = booster.predict(test[features], num_threads=4).clip(min=RATE_FLOOR)
+    return scored, rounds
+
+
 def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=None, station_map=None,
                  evaluation_window=None, min_train_days=MIN_TRAIN_DAYS,
                  prepared_release_basis="prepared_panel_assumed", prepared_cohort_cutoff=None):
@@ -186,35 +213,27 @@ def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=No
         raise ValueError(f"No eligible station-hours in the evaluation window {start} through {end}.")
     fold_reports = []
     scored_folds = []
-    for month, held_out in test.groupby("target_month", sort=True):
-        cutoff = month_cutoff(month)
-        if cutoff >= as_of or not mature_mask(held_out, as_of).all():
-            continue
-        train, validation, refit, validation_month = fold_inputs(frame, cutoff, min_train_days)
+    designs = {"lightgbm_calendar": MODEL_FEATURES["calendar"], "lightgbm": MODEL_FEATURES["both"]}
+    for held_out, train, validation, refit, details in monthly_folds(frame, start, end, as_of, min_train_days):
         alpha, losses = select_alpha(train, validation)
         glm = fit_glm(refit, "both", alpha)
-        boosters = {mode: fit_booster_for_refit(train, validation, refit, MODEL_FEATURES[mode])
-                    for mode in ("calendar", "both")}
-        scored = attach_curve(held_out, demand_curves(refit))
+        scored, rounds = score_booster_designs(held_out, train, validation, refit, designs)
         scored["pred_baseline"] = scored.typical_departures.clip(lower=RATE_FLOOR)
         scored["pred_glm"] = predict_glm(glm, held_out, "both").clip(min=RATE_FLOOR)
-        for mode, name in (("calendar", "lightgbm_calendar"), ("both", "lightgbm")):
-            rates = boosters[mode][0].predict(held_out[MODEL_FEATURES[mode]], num_threads=4)
-            scored[f"pred_{name}"] = rates.clip(min=RATE_FLOOR)
         scored_folds.append(scored)
         fold_reports.append({
-            "target_month": month, "fit_cutoff_utc": cutoff.isoformat(),
-            "validation_month": validation_month, "train_rows": len(train),
-            "validation_rows": len(validation), "refit_rows": len(refit),
+            **details,
             "latest_refit_label_utc": refit.label_available_at_utc.max().isoformat(),
             "glm_alpha": alpha, "glm_validation_log_loss": losses,
-            "lightgbm_rounds": boosters["both"][1],
-            "lightgbm_calendar_rounds": boosters["calendar"][1],
-            "metrics": [metric_row(scored, name, month) for name in COMPARISON_MODELS],
+            "lightgbm_rounds": rounds["lightgbm"],
+            "lightgbm_calendar_rounds": rounds["lightgbm_calendar"],
+            "metrics": [metric_row(scored, name, details["target_month"]) for name in COMPARISON_MODELS],
         })
     if not scored_folds:
         raise ValueError("No held-out backtest months had mature outcomes.")
     scored = pd.concat(scored_folds, ignore_index=True)
+    prediction_columns = [f"pred_{name}" for name in COMPARISON_MODELS]
+    scored = scored[[*scored.columns.difference(prediction_columns, sort=False), *prediction_columns]]
 
     train, validation, refit, validation_month = fold_inputs(frame, as_of, min_train_days)
     unseen = sorted(set(stations).difference(refit.station_id.astype(str)))

@@ -9,7 +9,8 @@ from mvp_data import WEATHER_FEATURES
 from next_hour import issue_time
 
 OUTCOME_KEY = ["station_id", "target_hour_utc"]
-FORECAST_KEY = [*OUTCOME_KEY, "issued_at_utc", "model_name", "model_version"]
+MODEL_KEY = ["model_name", "model_version"]
+FORECAST_KEY = [*OUTCOME_KEY, "issued_at_utc", *MODEL_KEY]
 FORECAST_SCHEMA = {
     "station_id": "STRING",
     "target_hour_utc": "TIMESTAMP",
@@ -107,7 +108,8 @@ def write_forecasts(spark, table_name, predictions):
         spark.catalog.dropTempView(view)
 
 
-def read_monitor_window(spark, predictions_table, start, end, outcomes_path="", outcomes_table=""):
+def read_monitor_window(spark, predictions_table, start, end, outcomes_path="", outcomes_table="", *,
+                        latest_as_of=None, model_version=""):
     """Read one half-open UTC target range and only the matching validated counts."""
     from pyspark.sql import functions as F
 
@@ -121,6 +123,15 @@ def read_monitor_window(spark, predictions_table, start, end, outcomes_path="", 
     forecasts = spark.read.table(table_identifier(predictions_table)).where(
         (F.col("target_hour_utc") >= start) & (F.col("target_hour_utc") < end)
     )
+    if model_version:
+        forecasts = forecasts.where(F.col("model_version") == model_version)
+    if latest_as_of is not None:
+        from pyspark.sql import Window
+
+        eligible = forecasts.where(F.col("issued_at_utc") <= issue_time(latest_as_of).to_pydatetime())
+        forecasts = eligible.withColumn(
+            "_latest_issue", F.max("issued_at_utc").over(Window.partitionBy(*MODEL_KEY)),
+        ).where(F.col("issued_at_utc") == F.col("_latest_issue")).drop("_latest_issue")
     predictions = forecasts.toPandas()
     actuals = None
     if not predictions.empty and (outcomes_path or outcomes_table):

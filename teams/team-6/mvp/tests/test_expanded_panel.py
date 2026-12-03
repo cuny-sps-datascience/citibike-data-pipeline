@@ -5,10 +5,11 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("pyspark")
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrameReader, SparkSession
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from expanded_panel import prepare_expanded_panel
+from forecast_storage import read_monitor_window
 from mvp_data import WEATHER_FEATURES
 
 
@@ -113,3 +114,33 @@ def test_verified_release_controls_cohort_cutoff(spark, panel):
             spark, root, training_cutoff="2025-06-01T00:00:00Z", min_labeled_days=1,
             release_receipts=receipts,
         )
+
+
+def test_monitor_replay_filters_future_issues_and_keeps_complete_saved_batches(spark, monkeypatch):
+    target = datetime.fromisoformat("2026-12-03T19:00:00+00:00")
+    early = target - timedelta(minutes=40)
+    latest = target - timedelta(minutes=20)
+    future = target - timedelta(minutes=5)
+    records = [
+        ("a", target, early, "team6", "1"),
+        ("b", target, early, "team6", "1"),
+        ("a", target, latest, "team6", "1"),
+        ("c", target, latest, "team6", "1"),
+        ("b", target, future, "team6", "1"),
+        ("b", target, early, "team6", "2"),
+        ("d", target + timedelta(hours=1), early, "team6", "1"),
+    ]
+    forecasts = spark.createDataFrame(records, "station_id string, target_hour_utc timestamp, "
+                                     "issued_at_utc timestamp, model_name string, model_version string")
+    outcomes = spark.createDataFrame(
+        [("a", target, 0), ("b", target, 2), ("c", target, 3), ("x", target, 4)],
+        "station_id string, hour_utc timestamp, departures int",
+    )
+    monkeypatch.setattr(DataFrameReader, "table", lambda self, name: outcomes if name.endswith("`counts`") else forecasts)
+    predictions, actuals = read_monitor_window(
+        spark, "workspace.schema.forecasts", target, target + timedelta(hours=1),
+        outcomes_table="workspace.schema.counts", latest_as_of=latest, model_version="1",
+    )
+    assert set(predictions.station_id) == {"a", "c"}
+    assert set(predictions.model_version) == {"1"}
+    assert set(zip(actuals.station_id, actuals.departures)) == {("a", 0), ("c", 3)}

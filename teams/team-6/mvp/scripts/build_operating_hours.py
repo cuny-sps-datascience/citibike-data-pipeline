@@ -27,6 +27,10 @@ INVENTORY_COLUMNS = [
     *HOUR_KEY, "issue_cutoff_utc", "observed_at_utc", "last_reported_utc",
     "num_bikes_available", "num_docks_available", "capacity",
 ]
+STOCK_COLUMNS = ["num_bikes_available", "num_docks_available"]
+INVENTORY_FRACTIONS = ["bike_fraction", "dock_fraction"]
+INVENTORY_LAGS = (5, 30)
+INVENTORY_RATES = [f"{stock}_change_per_min_{lag}m" for lag in INVENTORY_LAGS for stock in ("bike", "dock")]
 
 
 def checked_archive(path):
@@ -63,7 +67,50 @@ def read_identity(path, candidates):
     )
 
 
-def station_hours(polls, starts):
+def fresh_inventory(polls, positions, cutoffs, good):
+    """Index the latest valid snapshot at or before each cutoff, with -1 for unknown."""
+    preceding = np.flatnonzero(positions >= 0)
+    indices = positions[preceding]
+    selected = polls.iloc[indices]
+    ages = cutoffs[preceding]
+    eligible = (
+        good[indices]
+        & (ages - selected.polled_at.to_numpy() <= MAX_POLL_GAP)
+        & (ages - selected.ts.to_numpy() <= MAX_FEED_AGE)
+        & (ages - selected.last_reported.to_numpy() <= MAX_STATION_AGE)
+        & selected[STOCK_COLUMNS].ge(0).fillna(False).all(axis=1).to_numpy()
+    )
+    result = np.full(len(cutoffs), -1, dtype=int)
+    result[preceding[eligible]] = indices[eligible]
+    return result
+
+
+def inventory_history(polls, selected, cutoffs, good, bad_prefix):
+    times = polls.polled_at.to_numpy()
+    capacity = polls.capacity.to_numpy(dtype=float, na_value=np.nan)
+    stocks = polls[STOCK_COLUMNS].to_numpy(dtype=float, na_value=np.nan)
+    # Capacity can be lower than bikes plus docks on some GBFS reports. Keep
+    # the measured ratios and expose this condition in the verified artifact.
+    current_capacity = capacity[selected]
+    fractions = stocks[selected] / np.where(current_capacity > 0, current_capacity, np.nan)[:, None]
+    fields = dict(zip(INVENTORY_FRACTIONS, fractions.T))
+    fields["stock_exceeds_capacity"] = (current_capacity > 0) & (stocks[selected].sum(axis=1) > current_capacity)
+    for lag in INVENTORY_LAGS:
+        before = cutoffs - 60 * lag
+        candidates = np.searchsorted(times, before, side="right") - 1
+        prior = fresh_inventory(polls, candidates, before, good)
+        gap = times[selected] - times[prior]
+        eligible = (
+            (prior >= 0) & (gap > 0)
+            & (bad_prefix[selected] == bad_prefix[prior])
+            & (capacity[prior] == current_capacity)
+        )
+        rate = (stocks[selected] - stocks[prior]) / np.where(eligible, gap / 60, np.nan)[:, None]
+        fields.update({f"{stock}_change_per_min_{lag}m": values for stock, values in zip(("bike", "dock"), rate.T)})
+    return fields
+
+
+def station_hours(polls, starts, *, extended_inventory=False):
     ordered = polls.sort_values("polled_at").drop_duplicates()
     times = ordered.polled_at.to_numpy()
     gap = np.diff(times)
@@ -90,21 +137,15 @@ def station_hours(polls, starts):
 
     cutoffs = starts - ISSUE_LEAD
     positions = np.searchsorted(times, cutoffs, side="right") - 1
-    preceding = np.flatnonzero(positions >= 0)
-    selected = ordered.iloc[positions[preceding]]
-    eligible = (
-        good[positions[preceding]]
-        & (cutoffs[preceding] - selected.polled_at.to_numpy() <= MAX_POLL_GAP)
-        & (cutoffs[preceding] - selected.ts.to_numpy() <= MAX_FEED_AGE)
-        & (cutoffs[preceding] - selected.last_reported.to_numpy() <= MAX_STATION_AGE)
-        & selected.num_bikes_available.ge(0).to_numpy()
-        & selected.num_docks_available.ge(0).to_numpy()
-    )
-    inventory = selected.loc[eligible, [
-        "polled_at", "last_reported", "num_bikes_available", "num_docks_available", "capacity",
+    positions = fresh_inventory(ordered, positions, cutoffs, good)
+    eligible = positions >= 0
+    selected = positions[eligible]
+    inventory = ordered.iloc[selected][[
+        "polled_at", "last_reported", *STOCK_COLUMNS, "capacity",
     ]].rename(columns={"polled_at": "observed_at_utc", "last_reported": "last_reported_utc"})
+    history = inventory_history(ordered, selected, cutoffs[eligible], good, bad_prefix) if extended_inventory else {}
     return operating, inventory.assign(
-        target_hour_utc=starts[preceding[eligible]], issue_cutoff_utc=cutoffs[preceding[eligible]],
+        target_hour_utc=starts[eligible], issue_cutoff_utc=cutoffs[eligible], **history,
     )
 
 
@@ -114,7 +155,7 @@ def write_parquet(table, path):
     output.replace(path)
 
 
-def build(raw_root, candidate_path, output, start, end):
+def build(raw_root, candidate_path, output, start, end, *, extended_inventory=False):
     candidates = pd.read_csv(candidate_path, dtype={"station_id": str, "station_uuid": str})
     if candidates.empty or candidates[["station_id", "station_uuid"]].isna().any().any() or any(
         candidates[key].duplicated().any() for key in ("station_id", "station_uuid")
@@ -162,12 +203,17 @@ def build(raw_root, candidate_path, output, start, end):
         midnight = int(target_day.tz_localize("UTC").timestamp())
         starts = midnight + HOUR * np.arange(24)
         for station, frame in polls.groupby("station_id"):
-            operation, inventory = station_hours(frame, starts)
+            operation, inventory = station_hours(frame, starts, extended_inventory=extended_inventory)
             op_parts.append(operation.assign(station_id=station))
             inventory_parts.append(inventory.assign(station_id=station))
 
     evidence = combine(op_parts, OPERATION_COLUMNS)
     inventory = combine(inventory_parts, INVENTORY_COLUMNS)
+    if extended_inventory:
+        extended = combine(inventory_parts, [
+            *INVENTORY_COLUMNS, *INVENTORY_FRACTIONS, "stock_exceeds_capacity", *INVENTORY_RATES,
+        ])
+        write_parquet(extended, output / "inventory_extended.parquet")
     coverage = candidates[["station_id", "station_name"]].copy()
     coverage["requested_hours"] = (end - start).days * 24 + 24
     for key, table in (("supported_hours", evidence), ("inventory_hours", inventory)):
@@ -218,7 +264,9 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     parser.add_argument("--end", type=date.fromisoformat, required=True)
+    parser.add_argument("--extended-inventory", action="store_true")
     args = parser.parse_args()
     if args.end < args.start:
         parser.error("--end must be on or after --start")
-    build(args.raw_root, args.candidates, args.output, args.start, args.end)
+    build(args.raw_root, args.candidates, args.output, args.start, args.end,
+          extended_inventory=args.extended_inventory)

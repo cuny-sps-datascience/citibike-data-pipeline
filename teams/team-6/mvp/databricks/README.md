@@ -115,6 +115,51 @@ python mvp/scripts/compare_inventory.py "$AUDIT_ROOT/panel-april-october" "$AUDI
 
 When the official November trip ZIP is available, verify its checksum and use it to close October's source window. Build a fresh panel directory, preserve the September evidence and freeze the cohort before evaluating the later month. For prospective accuracy, retain actual issue-time forecasts and inventory snapshots as new predictions are made.
 
+## Replay and error diagnostics
+
+In `monitor_station_demand.py`, set `predictions_table` and `latest_issue=true` to inspect the latest saved issue for each model and exact version. To replay a past view, set `replay_as_of_utc` to a timestamp with an offset. The lookback includes the next full target hour and defaults to 24 target hours. Use `model_version` to narrow the view. Spark filters both the target window and issue cutoff before collecting the latest batches and their matching outcomes. Replay reads saved forecast rows and uses the chosen time for label availability, with no live data refresh.
+
+The monitor exports `forecast_freshness.parquet` with issue age, fresh weather receipts, observed calendar fallback, and scored coverage. `forecast_outcomes.parquet` retains the individual pending and scored states. `count_error_slices.parquet` reports paired counts by station, New York hour, and forecast precipitation. Its signed error is forecast minus actual, with a negative mean indicating underforecasting. A pending row contributes to freshness and coverage and enters accuracy metrics only after its count is verified and available at the selected time.
+
+To render the station map, set `station_geometry_path` to the prepared cohort's `station_map.parquet`. The output includes map images and `station_map_rows.parquet`. The table identifies missing coordinates and missing forecasts independently. A separate `station_status_path` can supply `station_id`, `issued_at_utc`, and `station_state` (`operating`, `closed`, `stale`, or `unknown`). Each status record must be unique for that station and issue time. Without contemporaneous evidence the map shows unknown status.
+
+The December 3 Databricks run saved 31 fresh weather forecasts for the 2 p.m. New York target and rendered all 31 locations. At the replay time the target hour was still pending, so the evaluated count was zero. This smoke test used the isolated table `workspace.citibike_3h.team6_pr82_research_20261203`. Use `replay_as_of_utc=2026-12-03T18:23:16.191310Z` to recover the same view. The saved artifacts are under `/Volumes/workspace/citibike_3h/exports/team6_next_hour/research-notebooks-20261203/monitoring/20261203T182316191310Z`. [Databricks scoring and replay run](https://dbc-d00cbd4c-c74c.cloud.databricks.com/?o=7474644096185196#job/462072130354742/run/674802601825896)
+
+### September count diagnostics
+
+Run the same slicing code on the saved holdout to create a CSV and an hourly chart of observed counts, predicted counts, and signed errors:
+
+```sh
+python mvp/scripts/count_diagnostics.py "$AUDIT_ROOT/databricks-readback/rolling_predictions.parquet" \
+  "$AUDIT_ROOT/count-diagnostics-repro"
+```
+
+The diagnostic script uses Matplotlib for the chart. The weather LightGBM beat the historical mean MAE at 18 of 31 stations. On 3,008 hours with forecast precipitation above 0.005 inches, MAE was 1.839 versus 2.560. On 17,811 dry forecast hours, MAE was 2.156 versus 2.068. Across 3,356 target hours starting from 4 through 7 p.m. New York time, LightGBM underpredicted by 1.570 departures/hour on average. These slices describe the inspected September holdout.
+
+### Matched inventory research
+
+Use the existing raw archive to test bike and dock counts divided by physical capacity and their rates of change over the prior 5 and 30 minutes:
+
+```sh
+python mvp/scripts/build_operating_hours.py "$AUDIT_ROOT/operation/raw" \
+  "$AUDIT_ROOT/operation/candidates.csv" "$AUDIT_ROOT/operation-research-repro" \
+  --start 2026-04-07 --end 2026-11-01 --extended-inventory
+python mvp/scripts/compare_inventory.py "$AUDIT_ROOT/panel-april-october" "$AUDIT_ROOT/inventory-research-repro" \
+  --inventory-features "$AUDIT_ROOT/operation-research-repro/inventory_extended.parquet" \
+  --fit-cutoff 2026-12-03T00:00:00-05:00 --evaluation-window 2026-09-01 2026-09-30 --min-train-days 21
+```
+
+The extended artifact uses only polls available by the forecast cutoff. Rates require fresh observations and uninterrupted supported operation between the endpoints. The artifact flags observations where total available stock exceeds reported capacity. The comparison requires the same fresh snapshot as the prepared panel and uses identical eligible rows for all four variants during fitting, tuning, and scoring. The experiment compared 20,736 September rows after refitting on 81,829 mature common rows.
+
+| Inputs added to calendar and weather | MAE | RMSE | Weighted Poisson log loss |
+|---|---:|---:|---:|
+| None | 2.123 | 3.419 | 1.671 |
+| Raw bike, dock, and capacity values | 2.131 | 3.325 | 1.704 |
+| Capacity fractions | 2.130 | 3.315 | 1.704 |
+| Capacity fractions and short pre-issue changes | 2.137 | 3.305 | 1.716 |
+
+Inventory reduced RMSE and increased MAE and weighted loss on this common sample. The weather bundle continues to serve the app. The shared monthly fold evaluator reproduced all 20,819 original predictions and the legacy raw-inventory ablation exactly. Local research artifacts are in `count-diagnostics-research/`, `operation-research/`, and `inventory-research/` under `AUDIT_ROOT`.
+
 ## GitHub integration plan
 
 | Work | Disposition |
