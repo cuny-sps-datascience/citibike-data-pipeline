@@ -1,6 +1,6 @@
 # Team 6 next-hour demand in Databricks
 
-The model estimates **recorded departures** for the next New York clock hour at six pilot stations. Given an issue time of 1:05 p.m., it predicts trips beginning from 2:00 through 2:59 p.m. Train and score in Databricks, using the original Colab comparison as a reproducible starting point. Reported departures measure completed trips. Inventory and unmet demand require separate evidence.
+The model estimates **recorded departures** for the next New York clock hour. Given an issue time of 1:05 p.m., it predicts trips beginning from 2:00 through 2:59 p.m. The [production runbook](../submission/RUNBOOK.md) covers the pinned 31-station release, hourly job, and grading demo. Below are the six-station reproduction and the expanded model's training and evaluation procedures. Inventory and unmet demand require separate evidence.
 
 ## Final project plan
 

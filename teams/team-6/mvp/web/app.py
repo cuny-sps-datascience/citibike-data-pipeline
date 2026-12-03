@@ -1,6 +1,8 @@
 """Citi Bike station status and the Team 6 station demand scorer."""
 
 import argparse
+import hashlib
+import json
 import math
 import os
 import re
@@ -57,6 +59,8 @@ def forecast_details(row, target):
 def create_app(model_dir):
     app = Flask(__name__, static_folder=WEB_ROOT / "static", static_url_path="/assets")
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
+    manifest = json.loads((model_dir / "manifest.json").read_text())
+    version = manifest.get("bundle_version") or model_dir.name
     stations = pd.read_parquet(model_dir / "stations.parquet").sort_values("station_name")
     classes = stations.set_index("station_id").weather_request_class.to_dict()
     locations = forecast_locations(stations)
@@ -84,7 +88,7 @@ def create_app(model_dir):
 
     @app.get("/health")
     def health():
-        return jsonify(status="ready")
+        return jsonify(status="ready", model_version=version, station_count=len(station_options))
 
     @app.get("/api/stations")
     def list_stations():
@@ -101,7 +105,7 @@ def create_app(model_dir):
         station = station_id(request.args.get("station"))
         status = bike_feed.lookup(station)
         if status["state"] == "closed":
-            return jsonify(station=station_names[station], station_status=status, estimates={})
+            return jsonify(station=station_names[station], station_status=status, estimates={}, model_version=version)
         request_class = classes[station]
         station_location = {key: value for key, value in locations.items() if key == request_class}
         forecasts, _ = collect_forecasts(station_location)
@@ -112,6 +116,9 @@ def create_app(model_dir):
             **forecast_details(row, row.target_hour_utc),
             station_status=status,
             issued_at=issued.isoformat(),
+            model_version=version,
+            weather_received_at=row.received_at_utc.isoformat() if pd.notna(row.received_at_utc) else None,
+            model_used=row.model_used,
             estimates={method: float(row.predicted_departures)},
         )
 
@@ -151,8 +158,13 @@ def create_app(model_dir):
 
 
 def hosted_app():
-    bundle = Path(os.environ["TEAM6_MODEL_BUNDLE"])
-    return create_app(WEB_ROOT.parent.parent / bundle)
+    bundle = WEB_ROOT.parent.parent / os.environ["TEAM6_MODEL_BUNDLE"]
+    release = json.loads((WEB_ROOT.parent / "databricks" / "release.json").read_text())
+    for filename, expected in release["bundle_sha256"].items():
+        with (bundle / filename).open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != expected:
+                raise ValueError(f"The deployed model file {filename} does not match the pinned release.")
+    return create_app(bundle)
 
 
 if __name__ == "__main__":

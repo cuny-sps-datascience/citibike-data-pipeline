@@ -2,6 +2,8 @@
 
 For the 31-station deployment, start with the [PR #82 reviewer handoff](PR_82_HANDOFF.md) and [Databricks runbook](databricks/README.md). The original six-station demo is documented below.
 
+The final submission includes the [model card](submission/MODEL_CARD.md), [dataset datasheet](submission/DATASET_DATASHEET.md), [production runbook](submission/RUNBOOK.md), and [technical whitepaper](submission/WHITEPAPER.md).
+
 ## Station forecast web demo
 
 Choose a station and a New York date and hour. Compare the calendar estimate with editable weather inputs. For hours in the next seven days, you can load Open-Meteo ECMWF weather and compare your changes against that forecast. Longer lead times are exploratory. The demo uses the six stations in the supplied model bundle.
@@ -22,9 +24,9 @@ The [Team 6 station forecast site](https://team6-station-demand-7474644096185196
 
 - Refresh live forecast to view bike and dock counts, the station's last report time, and the next-hour estimate. The app resolves the trip ID to a unique GBFS station ID. Fresh closure flags suppress a live score. A stale or missing feed is marked in the interface. The scorer uses fresh Open-Meteo weather when available and falls back to calendar. [Official live feed](https://gbfs.citibikenyc.com/gbfs/gbfs.json)
 - On 20,789 matched September hours, inventory improved RMSE slightly, while MAE was stable and weighted loss increased. The deployed estimate uses weather and calendar, with live station status providing operational context. [Expanded holdout and inventory comparison](databricks/README.md#december-3-evidence-and-restart-point)
-- The app is `team6-station-demand` in profile `DATA622`. The verified snapshot deployment ID is `01f1ef163fbd1621977aa0a150852e2a`, from workspace source `DATA622_Team6_NextHour/live-site-20261203-expanded`. Free Edition stops apps after up to 24 hours. Restart with `databricks apps start team6-station-demand -p DATA622` when needed. [Databricks app deployment](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/deploy) · [Free Edition limits](https://docs.databricks.com/aws/en/getting-started/free-edition-limitations)
+- The app is `team6-station-demand` in profile `DATA622`. The verified snapshot deployment ID is `01f1ef489a911c1a8f4cd26a6ccb04b1`, from workspace source `DATA622_Team6_NextHour/production-app-20261203`. Free Edition stops apps after up to 24 hours. Restart with `databricks apps start team6-station-demand -p DATA622` when needed. [Databricks app deployment](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/deploy) · [Free Edition limits](https://docs.databricks.com/aws/en/getting-started/free-edition-limitations)
 
-The local deployment snapshot is in `teams/team-6/.local/station-expansion-20261202/app-stage-expanded/`. It contains `app.yaml` and `requirements.txt` at its root, the existing `mvp/web/` app and shared Python runtime modules in `mvp/scripts/`, and the six bundle files from `model-september/lightgbm/` under `model/`. Use a new workspace source directory for a new bundle and verify the authenticated health, station list, and live forecast after deployment.
+The local deployment snapshot is in `teams/team-6/.local/station-expansion-20261202/app-stage-production/`. It contains the app, its dependencies, the [release manifest](databricks/release.json), and the six canonical Databricks bundle files under `model/`. Use a new workspace source directory for a new bundle and verify the authenticated health, station list, and live forecast after deployment.
 
 ## Original MVP study
 

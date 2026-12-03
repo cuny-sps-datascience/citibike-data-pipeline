@@ -2,6 +2,13 @@
 
 [PR #82](https://github.com/cuny-sps-datascience/citibike-data-pipeline/pull/82) · [Runbook and evidence](databricks/README.md) · [Live station forecast](https://team6-station-demand-7474644096185196.aws.databricksapps.com)
 
+## Final submission documents
+
+- [31-station model card](submission/MODEL_CARD.md)
+- [Dataset datasheet and shared weather query](submission/DATASET_DATASHEET.md)
+- [Production runbook and grading demo](submission/RUNBOOK.md)
+- [Technical whitepaper](submission/WHITEPAPER.md)
+
 ## What to review
 
 The December 3 deployment forecasts recorded departures for the next full New York hour at 31 Citi Bike stations. The workspace-authenticated app shows current bikes, docks, and station report times. The deployed estimate uses calendar and timely ECMWF weather. Current Citi Bike status provides operating context and suppresses a live forecast when fresh status indicates closure. The app can also compare user-entered weather scenarios.
@@ -27,4 +34,4 @@ All 22 local tests passed, including the Spark replay cutoff test. A separate Da
 
 ## Submission gaps
 
-The September metrics measure historical holdout performance. The live Delta check provides operational evidence with pending outcomes. Four weeks of recurring production monitoring and measured accuracy still need evidence. October outcomes require the supplying November trip archive before the full October window can be scored. Verify instructor access, assemble the current model card, datasheet, whitepaper, and runbook, and cite the shared weather table `workspace.citibike_3h.external_weather_reference`. [Course project rubric](https://georgehagstrom.github.io/DATA622Fall2026/assignments/project.html)
+The September metrics measure historical holdout performance. The live Delta check and hourly job provide operational evidence. Four weeks of production monitoring and measured accuracy still need evidence. The December 3 archive check found no November file, which is needed to complete October outcomes. The shared weather query worked under the operator identity. The instructor was absent from this workspace's member list, so their app, table, and saved-run access remain unverified. [Course project rubric](https://georgehagstrom.github.io/DATA622Fall2026/assignments/project.html)

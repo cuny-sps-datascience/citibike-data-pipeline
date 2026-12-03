@@ -33,6 +33,11 @@ FORECAST_SCHEMA = {
     **dict.fromkeys(WEATHER_FEATURES, "DOUBLE"),
 }
 FORECAST_COLUMNS = [*FORECAST_KEY, "model_used", "predicted_departures", "comparison_weight"]
+JOB_FORECAST_SCHEMA = {
+    "job_run_id": "STRING",
+    "trigger_type": "STRING",
+    "triggered_at_utc": "TIMESTAMP",
+}
 ACTUAL_COLUMNS = ["station_id", "hour_utc", "departures"]
 VALUE_TYPES = {
     "STRING": str,
@@ -83,23 +88,32 @@ def write_forecasts(spark, table_name, predictions):
     for column in ("target_hour_utc", "issued_at_utc"):
         if not predictions[column].eq(predictions[column].dt.floor("us")).all():
             raise ValueError(f"{column} exceeds Delta timestamp precision of microseconds.")
-    cols = ", ".join(f"{name} {kind}" for name, kind in FORECAST_SCHEMA.items())
-    converters = [VALUE_TYPES[kind] for kind in FORECAST_SCHEMA.values()]
+    schema = FORECAST_SCHEMA
+    if set(JOB_FORECAST_SCHEMA).intersection(predictions.columns):
+        if not set(JOB_FORECAST_SCHEMA).issubset(predictions.columns):
+            raise ValueError("Scheduled forecasts require the job run ID, trigger type, and trigger time.")
+        if predictions[list(JOB_FORECAST_SCHEMA)].isna().any().any():
+            raise ValueError("Scheduled forecast job metadata must have values.")
+        schema = {**FORECAST_SCHEMA, **JOB_FORECAST_SCHEMA}
+    cols = ", ".join(f"{name} {kind}" for name, kind in schema.items())
+    converters = [VALUE_TYPES[kind] for kind in schema.values()]
     records = [
         tuple(None if pd.isna(value) else convert(value) for value, convert in zip(row, converters))
-        for row in predictions.reindex(columns=FORECAST_SCHEMA).itertuples(index=False, name=None)
+        for row in predictions.reindex(columns=schema).itertuples(index=False, name=None)
     ]
     view = f"team6_forecasts_{uuid4().hex}"
     spark.createDataFrame(records, cols).createOrReplaceTempView(view)
     try:
         spark.sql(f"CREATE TABLE IF NOT EXISTS {table} ({cols}) USING DELTA").collect()
         keys = " AND ".join(f"saved.{key} = batch.{key}" for key in FORECAST_KEY)
+        fields = ", ".join(schema)
+        values = ", ".join(f"batch.{name}" for name in schema)
         spark.sql(f"""
             MERGE INTO {table} AS saved
             USING {view} AS batch
             ON {keys}
                 AND saved.target_hour_utc BETWEEN :first_target AND :last_target
-            WHEN NOT MATCHED THEN INSERT *
+            WHEN NOT MATCHED THEN INSERT ({fields}) VALUES ({values})
         """, args={
             "first_target": predictions.target_hour_utc.min().to_pydatetime(),
             "last_target": predictions.target_hour_utc.max().to_pydatetime(),
