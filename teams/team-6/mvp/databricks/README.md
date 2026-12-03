@@ -82,7 +82,38 @@ python mvp/scripts/fetch_operating_archive.py fetch "$AUDIT_ROOT/operation/raw" 
   --start 2026-09-14 --end 2026-09-22
 ```
 
-The wider operating-hour audit, reconciled September–October labels, later as-issued weather, and expanded model evaluation are pending. The verified six-station run above remains the grading benchmark.
+#### December 3 evidence and restart point
+
+- `operation/operating_hours.parquet` holds 147,226 supported station-hours of 155,496 audited across the 31 candidates. `operation/inventory_features.parquet` holds 152,584 fresh pre-issue snapshots. The week sample verified 4,857 of 5,208 station-hours. The builder requires two fresh operating observations bracketing each interval, with no poll gap above five minutes, a 15-minute station-report limit, and a unique dated ID and location match. The separate November snapshot audit covers 21,589 supported operating hours. [Operating-hour builder](../scripts/build_operating_hours.py)
+- `trips/observed_departures.parquet` holds 109,449 positive station-hour counts across April–October. `trips/daily_release_receipts.parquet` records the verified supplying archives for April–September. September is mature as of October 5 at 19:43:04 UTC. October positives are staged and its full-month receipt awaits the November file. The verified dates and operation evidence intersect at 126,757 station-hours, with 37,614 supported zeros before weather matching.
+- `weather/forecast_weather.parquet` extends the six archived ECMWF grids through October 31. All 246 archived run requests succeeded. All September and October grid-hours have eligible weather. The 108 missing grid-hours are from June in the original handoff. `weather/weather_audit.json` distinguishes actual retrieval times from the assumed seven-hour model publication delay. [Weather preparation](../scripts/prepare_expansion_weather.py)
+- `panel-april-october/` contains the 154,752 grid rows for the frozen cohort, with 126,695 eligible labeled rows from April 7–September 30 and 37,582 supported zero counts. The 126,168 weather-matched rows include 126,035 with eligible pre-issue inventory. October lacks a complete label receipt, so its counts remain unknown in the prepared panel. The four compact files are also in `/Volumes/workspace/citibike_3h/inputs/team6_next_hour/expansion-april-october-20261203`. [Panel builder](../scripts/build_expansion_panel.py)
+- The September outer fit used June for tuning, with a minimum of 21 initial training days for this development window. Station inclusion separately required 30 eligible training days before the held-out month. The six-station benchmark retains its 30-day initial minimum. The local bundles, fold and station metrics, and matched predictions are in `model-september/`. The Databricks development run completed in 3 minutes 37 seconds and exported both model families. All 20,819 held-out keys matched the local run and the four models' metrics agreed within 0.0001. [Databricks development run](https://dbc-d00cbd4c-c74c.cloud.databricks.com/?o=7474644096185196#job/695743957231296/run/40868919428508)
+
+The September evaluation contains 20,819 matched station-hours from 31 stations. This is a historical holdout under archived weather and verified trip-release timing.
+
+| Model | Poisson log loss | Weighted log loss | MAE | RMSE |
+|---|---:|---:|---:|---:|
+| Historical station, weekday and hour average | 2.219 | 1.717 | 2.139 | 3.393 |
+| LightGBM with calendar | 2.467 | 2.015 | 2.501 | 3.694 |
+| Regularized Poisson with calendar and weather | 2.474 | 1.844 | 2.321 | 3.924 |
+| LightGBM with calendar and weather | 2.161 | 1.669 | 2.111 | 3.395 |
+
+The paired inventory comparison uses 20,789 of those hours. Adding bikes, docks, and capacity changed RMSE from 3.369 to 3.305, MAE from 2.129 to 2.130, and weighted log loss from 1.690 to 1.707. The site uses the weather model and current Citi Bike status to check operating availability. The inventory evaluation and predictions are in `inventory-september/`. [Inventory comparison](../scripts/compare_inventory.py)
+
+To resume without re-downloading sources, use the compact panel already staged in Unity Catalog. Run `train_release_aware.py` in `dev` mode with `prepared_panel_dir` set to that path, evaluation dates September 1–30, `fit_cutoff_utc=2026-12-03T00:00:00-05:00`, and `min_train_days=21`. The Databricks bundles and predictions are in `/Volumes/workspace/citibike_3h/exports/team6_next_hour/expansion-sept-20261203/models/20261203T123817094397Z`. The local staging directory holds the source, job request, and retrieved artifacts in `databricks-stage/`, `expanded-training-job.json`, and `databricks-readback/`.
+
+To reproduce the comparison and inventory ablation locally from the staged panel:
+
+```sh
+python mvp/scripts/release_backtest.py "$AUDIT_ROOT/repro-model-september" \
+  --prepared-panel "$AUDIT_ROOT/panel-april-october" --fit-cutoff 2026-12-03T00:00:00-05:00 \
+  --evaluation-window 2026-09-01 2026-09-30 --min-train-days 21
+python mvp/scripts/compare_inventory.py "$AUDIT_ROOT/panel-april-october" "$AUDIT_ROOT/repro-inventory-september" \
+  --fit-cutoff 2026-12-03T00:00:00-05:00 --evaluation-window 2026-09-01 2026-09-30 --min-train-days 21
+```
+
+When the official November trip ZIP is available, verify its checksum and use it to close October's source window. Build a fresh panel directory, preserve the September evidence and freeze the cohort before evaluating the later month. For prospective accuracy, retain actual issue-time forecasts and inventory snapshots as new predictions are made.
 
 ## GitHub integration plan
 

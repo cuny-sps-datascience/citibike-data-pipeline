@@ -1,7 +1,8 @@
-"""Local demonstration of the Team 6 station demand scorer."""
+"""Citi Bike station status and the Team 6 station demand scorer."""
 
 import argparse
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -12,9 +13,10 @@ from flask import Flask, jsonify, request, send_from_directory
 WEB_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(WEB_ROOT.parent / "scripts"))
 
+from live_bike import LiveStationFeed
 from live_weather import collect_forecasts, forecast_locations
 from mvp_data import WEATHER_FEATURES, ZONE
-from next_hour import score_weather_scenarios
+from next_hour import score_next_hour, score_weather_scenarios
 
 
 def target_hour(value):
@@ -42,6 +44,16 @@ def weather_values(values):
     return values
 
 
+def forecast_details(row, target):
+    return {
+        "station": row.station_name,
+        "target": target.tz_convert(ZONE).isoformat(),
+        "typical": float(row.typical_departures),
+        "typical_by_station_only": bool(row.observed_hours == 0),
+        "model": row.estimator_family,
+    }
+
+
 def create_app(model_dir):
     app = Flask(__name__, static_folder=WEB_ROOT / "static", static_url_path="/assets")
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
@@ -49,14 +61,18 @@ def create_app(model_dir):
     classes = stations.set_index("station_id").weather_request_class.to_dict()
     locations = forecast_locations(stations)
     station_options = stations[["station_id", "station_name"]].to_dict("records")
+    station_names = stations.set_index("station_id").station_name.to_dict()
+    bike_feed = LiveStationFeed()
+
+    def station_id(value):
+        if not isinstance(value, str) or value not in classes:
+            raise ValueError("Choose a station from the model bundle.")
+        return value
 
     def selection(payload):
         if not isinstance(payload, dict):
             raise ValueError("Choose a station and a New York date and hour.")
-        station = payload.get("station")
-        if not isinstance(station, str) or station not in classes:
-            raise ValueError("Choose a station from the model bundle.")
-        return station, target_hour(payload.get("target"))
+        return station_id(payload.get("station")), target_hour(payload.get("target"))
 
     @app.errorhandler(ValueError)
     def invalid_input(error):
@@ -65,6 +81,10 @@ def create_app(model_dir):
     @app.get("/")
     def index():
         return send_from_directory(app.static_folder, "index.html")
+
+    @app.get("/health")
+    def health():
+        return jsonify(status="ready")
 
     @app.get("/api/stations")
     def list_stations():
@@ -75,6 +95,25 @@ def create_app(model_dir):
         except ValueError:
             suggested = (next_hour + pd.Timedelta(hours=2)).tz_convert(ZONE).strftime("%Y-%m-%dT%H:00")
         return jsonify(stations=station_options, suggested_target=suggested)
+
+    @app.get("/api/live")
+    def live():
+        station = station_id(request.args.get("station"))
+        status = bike_feed.lookup(station)
+        if status["state"] == "closed":
+            return jsonify(station=station_names[station], station_status=status, estimates={})
+        request_class = classes[station]
+        station_location = {key: value for key, value in locations.items() if key == request_class}
+        forecasts, _ = collect_forecasts(station_location)
+        issued = pd.Timestamp.now(tz="UTC")
+        row = score_next_hour(model_dir, issued, "both", station, forecasts).iloc[0]
+        method = "forecast" if row.model_used == "both" else "calendar"
+        return jsonify(
+            **forecast_details(row, row.target_hour_utc),
+            station_status=status,
+            issued_at=issued.isoformat(),
+            estimates={method: float(row.predicted_departures)},
+        )
 
     @app.get("/api/weather")
     def weather():
@@ -103,17 +142,17 @@ def create_app(model_dir):
             if payload.get(name) is not None
         }
         predictions = score_weather_scenarios(model_dir, target, station, scenarios)
-        row = predictions.iloc[0]
         return jsonify(
-            station=row.station_name,
-            target=target.tz_convert(ZONE).isoformat(),
-            typical=float(row.typical_departures),
-            typical_by_station_only=bool(row.observed_hours == 0),
+            **forecast_details(predictions.iloc[0], target),
             estimates=dict(zip(predictions.scenario, predictions.predicted_departures)),
-            model=row.estimator_family,
         )
 
     return app
+
+
+def hosted_app():
+    bundle = Path(os.environ["TEAM6_MODEL_BUNDLE"])
+    return create_app(WEB_ROOT.parent.parent / bundle)
 
 
 if __name__ == "__main__":

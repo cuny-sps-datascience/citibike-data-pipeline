@@ -16,13 +16,15 @@ python mvp/web/app.py /tmp/team6-demo-model
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Train the demo bundle once and reuse it, or pass a downloaded Databricks model bundle to `app.py`. The weather form works with manually entered values when the forecast service is unavailable.
 
-### Live site handoff
+### Databricks live site
 
-The end goal is a hosted station forecast site that combines the shared next-hour scorer with Citi Bike's live GBFS feeds. The current Flask demo runs locally and supports live Open-Meteo weather and manually edited scenarios. The Databricks workspace has no forecast app deployed yet.
+The [Team 6 station forecast site](https://team6-station-demand-7474644096185196.aws.databricksapps.com) uses Databricks workspace sign-in. The December 3 deployment serves the 31-station LightGBM bundle from the September comparison. The local run instructions above can still generate the six-station benchmark bundle.
 
-1. Use the bundle's string trip station ID to resolve a dated GBFS UUID. Display current bikes, docks, operating status, and the feed and station-report timestamps. Use fresh operating flags to tell the user when the station is closed or its status is unknown. Forecasts for open stations continue through the shared Python scorer. [Official live feed](https://gbfs.citibikenyc.com/gbfs/gbfs.json)
-2. Fit and evaluate an inventory challenger using archived snapshots available at issue time. Compare calendar and weather against the same models with bike and dock counts on identical training and test rows. Add live inventory to model inference once the comparison establishes its contribution and the effect of missing snapshots. [Station expansion handoff](databricks/README.md#station-expansion-handoff)
-3. Deploy the Flask app with the verified model bundle in Databricks Apps and verify live status, weather, scoring, and stale-feed handling against the running URL. Databricks Apps can run the shared Python scorer. Free Edition apps stop automatically after 24 hours, which makes that host suitable for course demos. Sustained availability needs a host with a longer runtime. [Databricks app deployment](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/deploy) · [Free Edition limits](https://docs.databricks.com/aws/en/getting-started/free-edition-limitations)
+- Refresh live forecast to view bike and dock counts, the station's last report time, and the next-hour estimate. The app resolves the trip ID to a unique GBFS station ID. Fresh closure flags suppress a live score. A stale or missing feed is marked in the interface. The scorer uses fresh Open-Meteo weather when available and falls back to calendar. [Official live feed](https://gbfs.citibikenyc.com/gbfs/gbfs.json)
+- On 20,789 matched September hours, inventory improved RMSE slightly, while MAE was stable and weighted loss increased. The deployed estimate uses weather and calendar, with live station status providing operational context. [Expanded holdout and inventory comparison](databricks/README.md#december-3-evidence-and-restart-point)
+- The app is `team6-station-demand` in profile `DATA622`. The verified snapshot deployment ID is `01f1ef163fbd1621977aa0a150852e2a`, from workspace source `DATA622_Team6_NextHour/live-site-20261203-expanded`. Free Edition stops apps after up to 24 hours. Restart with `databricks apps start team6-station-demand -p DATA622` when needed. [Databricks app deployment](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/deploy) · [Free Edition limits](https://docs.databricks.com/aws/en/getting-started/free-edition-limitations)
+
+The local deployment snapshot is in `teams/team-6/.local/station-expansion-20261202/app-stage-expanded/`. It contains `app.yaml` and `requirements.txt` at its root, the existing `mvp/web/` app and shared Python runtime modules in `mvp/scripts/`, and the six bundle files from `model-september/lightgbm/` under `model/`. Use a new workspace source directory for a new bundle and verify the authenticated health, station list, and live forecast after deployment.
 
 ## Original MVP study
 

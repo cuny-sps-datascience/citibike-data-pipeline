@@ -1,0 +1,14 @@
+command:
+  - gunicorn
+  - --bind
+  - '0.0.0.0:$DATABRICKS_APP_PORT'
+  - --threads
+  - '4'
+  - --pythonpath
+  - mvp/web
+  - 'app:hosted_app()'
+env:
+  - name: TEAM6_MODEL_BUNDLE
+    value: model
+health_check:
+  path: /health

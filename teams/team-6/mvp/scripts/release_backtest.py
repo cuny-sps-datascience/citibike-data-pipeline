@@ -72,7 +72,12 @@ def month_cutoff(month):
     return start - pd.Timedelta(hours=1) - FIT_BUFFER
 
 
-def fold_inputs(frame, cutoff):
+def validate_cohort_cutoff(cohort_cutoff, start, as_of):
+    if cohort_cutoff and issue_time(cohort_cutoff) > min(month_cutoff(start[:7]), as_of):
+        raise ValueError("The prepared cohort was selected after the first permitted fitting time.")
+
+
+def fold_inputs(frame, cutoff, min_train_days=MIN_TRAIN_DAYS):
     mature = frame.loc[mature_mask(frame, cutoff)]
     for month, validation in reversed(list(mature.groupby("target_month", sort=True))):
         dates = pd.Period(month, freq="M")
@@ -82,7 +87,7 @@ def fold_inputs(frame, cutoff):
             continue
         earlier_cutoff = month_cutoff(month)
         train = frame.loc[mature_mask(frame, earlier_cutoff)]
-        if train.t_date.nunique() >= MIN_TRAIN_DAYS:
+        if train.t_date.nunique() >= min_train_days:
             return train, validation, mature, month
     raise ValueError(f"No fully mature validation month with enough prior training at {cutoff}.")
 
@@ -139,16 +144,18 @@ def prepare_panel_inputs(frame, station_map, as_of):
     )
 
 
-def fit_booster_for_refit(train, validation, refit, mode):
-    features = MODEL_FEATURES[mode]
+def fit_booster_for_refit(train, validation, refit, features):
     iterations = fit_lightgbm(train, features, validation).best_iteration
     return fit_lightgbm(refit, features, iterations=iterations), int(iterations)
 
 
 def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=None, station_map=None,
-                 evaluation_window=None):
+                 evaluation_window=None, min_train_days=MIN_TRAIN_DAYS,
+                 prepared_release_basis="prepared_panel_assumed", prepared_cohort_cutoff=None):
     """Train on common weather-eligible rows and export Poisson and LightGBM bundles."""
     as_of = issue_time(as_of)
+    if min_train_days < 1:
+        raise ValueError("The initial training day minimum must be positive.")
     if (prepared_frame is None) != (station_map is None):
         raise ValueError("Pass a prepared frame and its station map together.")
     if prepared_frame is None:
@@ -173,6 +180,7 @@ def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=No
     start, end = (pd.Timestamp(day).strftime("%Y-%m-%d") for day in evaluation_window)
     if start > end:
         raise ValueError("Evaluation start date cannot be after its end date.")
+    validate_cohort_cutoff(prepared_cohort_cutoff, start, as_of)
     test = frame.loc[frame.t_date.between(start, end)]
     if test.empty:
         raise ValueError(f"No eligible station-hours in the evaluation window {start} through {end}.")
@@ -182,10 +190,11 @@ def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=No
         cutoff = month_cutoff(month)
         if cutoff >= as_of or not mature_mask(held_out, as_of).all():
             continue
-        train, validation, refit, validation_month = fold_inputs(frame, cutoff)
+        train, validation, refit, validation_month = fold_inputs(frame, cutoff, min_train_days)
         alpha, losses = select_alpha(train, validation)
         glm = fit_glm(refit, "both", alpha)
-        boosters = {mode: fit_booster_for_refit(train, validation, refit, mode) for mode in ("calendar", "both")}
+        boosters = {mode: fit_booster_for_refit(train, validation, refit, MODEL_FEATURES[mode])
+                    for mode in ("calendar", "both")}
         scored = attach_curve(held_out, demand_curves(refit))
         scored["pred_baseline"] = scored.typical_departures.clip(lower=RATE_FLOOR)
         scored["pred_glm"] = predict_glm(glm, held_out, "both").clip(min=RATE_FLOOR)
@@ -207,12 +216,13 @@ def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=No
         raise ValueError("No held-out backtest months had mature outcomes.")
     scored = pd.concat(scored_folds, ignore_index=True)
 
-    train, validation, refit, validation_month = fold_inputs(frame, as_of)
+    train, validation, refit, validation_month = fold_inputs(frame, as_of, min_train_days)
     unseen = sorted(set(stations).difference(refit.station_id.astype(str)))
     if unseen:
         raise ValueError(f"Stations lack mature eligible fitting rows: {', '.join(unseen)}.")
     alpha, losses = select_alpha(train, validation)
-    boosters = {mode: fit_booster_for_refit(train, validation, refit, mode) for mode in MODEL_FEATURES}
+    boosters = {mode: fit_booster_for_refit(train, validation, refit, features)
+                for mode, features in MODEL_FEATURES.items()}
     glm_models = {mode: fit_glm(refit, mode, alpha) for mode in MODEL_FEATURES}
     curve = demand_curves(refit)
     model_dir.mkdir(parents=True, exist_ok=False)
@@ -230,7 +240,7 @@ def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=No
         for bundle in (model_dir, lightgbm_dir):
             (bundle / filename).write_bytes(contents)
     (model_dir / "rolling_predictions.parquet").write_bytes(scored.to_parquet(index=False))
-    release_basis = "prepared_panel_assumed" if use_prepared_release else "month_end_plus_45_days_assumed"
+    release_basis = prepared_release_basis if use_prepared_release else "month_end_plus_45_days_assumed"
     if receipts is not None:
         release_basis = "supplied_receipts"
     manifest = {
@@ -238,7 +248,7 @@ def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=No
         "target": "recorded_departures", "station_ids": stations, "fit_cutoff_utc": as_of.isoformat(),
         "release_basis": release_basis,
         "settings": {
-            "fit_buffer_minutes": 5, "min_inner_train_days": MIN_TRAIN_DAYS, "glm_alphas": ALPHAS,
+            "fit_buffer_minutes": 5, "min_inner_train_days": min_train_days, "glm_alphas": ALPHAS,
             "selection_metric": "poisson_log_loss", "evaluation_window": (start, end),
         },
         "candidate_fit": {"validation_month": validation_month, "alpha": alpha,
@@ -259,12 +269,31 @@ def run_backtest(data_dir, model_dir, as_of, receipts=None, *, prepared_frame=No
     return manifest
 
 
+def read_prepared_panel(directory):
+    """Read the compact locally prepared cohort without rebuilding upstream sources."""
+    report = json.loads((directory / "manifest.json").read_text())
+    return {
+        "prepared_frame": pd.read_parquet(directory / "prepared_frame.parquet"),
+        "station_map": pd.read_parquet(directory / "station_map.parquet"),
+        "prepared_release_basis": report["release_basis"],
+        "prepared_cohort_cutoff": report.get("cohort_fit_cutoff_utc"),
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_dir", type=Path)
     parser.add_argument("--data-dir", type=Path, default=MVP_ROOT / "data")
     parser.add_argument("--fit-cutoff", required=True)
     parser.add_argument("--release-receipts", type=Path)
+    parser.add_argument("--prepared-panel", type=Path)
+    parser.add_argument("--evaluation-window", nargs=2, metavar=("START", "END"))
+    parser.add_argument("--min-train-days", type=int, default=MIN_TRAIN_DAYS)
     args = parser.parse_args()
     receipts = load_release_receipts(args.release_receipts) if args.release_receipts else None
-    print(json.dumps(run_backtest(args.data_dir, args.model_dir, args.fit_cutoff, receipts), indent=2))
+    inputs = read_prepared_panel(args.prepared_panel) if args.prepared_panel else {}
+    report = run_backtest(
+        args.data_dir, args.model_dir, args.fit_cutoff, receipts,
+        evaluation_window=args.evaluation_window, min_train_days=args.min_train_days, **inputs,
+    )
+    print(json.dumps(report, indent=2))

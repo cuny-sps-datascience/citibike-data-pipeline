@@ -3,6 +3,7 @@ const form = element("inputs");
 const output = element("output");
 const caption = element("result-caption");
 const weatherButton = element("load-weather");
+const liveButton = element("live");
 const weatherReceipt = element("weather-receipt");
 const estimateButton = element("estimate");
 const weatherInputs = [...element("conditions").querySelectorAll("input")];
@@ -28,6 +29,10 @@ function message(text, error = false) {
   const status = element("message");
   status.textContent = text;
   status.toggleAttribute("data-error", error);
+}
+
+function busy(active) {
+  for (const control of [liveButton, weatherButton, estimateButton]) control.disabled = active;
 }
 
 async function api(path, options) {
@@ -68,10 +73,48 @@ function showResults(data) {
   output.hidden = false;
 }
 
+function showInventory(status) {
+  element("inventory").hidden = !status;
+  if (!status) return;
+  const fresh = status.state === "open" || status.state === "closed";
+  element("inventory-counts").textContent = fresh
+    ? status.bikes + " bikes available · " + status.docks + " open docks"
+    : "Live station status " + (status.state === "stale" ? "is stale" : "is unavailable");
+  element("inventory-time").textContent = fresh
+    ? (status.state === "closed" ? "Rentals closed · " : "") +
+      "Station reported " + localHour.format(new Date(status.reported_at))
+    : "";
+}
+
+async function refreshLive() {
+  const version = selectionVersion;
+  busy(true);
+  message("Loading live Citi Bike status and the next-hour forecast…");
+  try {
+    const result = await api("/api/live?" + new URLSearchParams({ station: element("station").value }));
+    if (version !== selectionVersion) return;
+    loadedForecast = null;
+    weatherReceipt.hidden = true;
+    showInventory(result.station_status);
+    if (result.station_status.state === "closed") {
+      caption.textContent = result.station + " · rentals currently closed";
+      output.hidden = true;
+    } else {
+      element("date").value = result.target.slice(0, 10);
+      element("hour").value = result.target.slice(11, 13);
+      showResults(result);
+    }
+    message("");
+  } catch (error) {
+    if (version === selectionVersion) message(error.message, true);
+  } finally {
+    busy(false);
+  }
+}
+
 async function estimate(scenario = null) {
   const version = selectionVersion;
-  estimateButton.disabled = true;
-  weatherButton.disabled = true;
+  busy(true);
   message("Calculating departure estimates…");
   try {
     const result = await api("/api/forecast", {
@@ -80,13 +123,13 @@ async function estimate(scenario = null) {
       body: JSON.stringify({ ...selection(), forecast: loadedForecast, scenario }),
     });
     if (version !== selectionVersion) return;
+    showInventory(null);
     showResults(result);
     message("");
   } catch (error) {
     if (version === selectionVersion) message(error.message, true);
   } finally {
-    estimateButton.disabled = false;
-    weatherButton.disabled = false;
+    busy(false);
   }
 }
 
@@ -100,18 +143,20 @@ for (const id of ["station", "date", "hour"]) {
     selectionVersion += 1;
     loadedForecast = null;
     weatherReceipt.hidden = true;
+    showInventory(null);
     output.hidden = true;
     caption.textContent = "Ready to estimate your selected hour.";
     message("");
   });
 }
 
+liveButton.addEventListener("click", refreshLive);
+
 weatherButton.addEventListener("click", async () => {
   if (!element("date").reportValidity()) return;
   const version = selectionVersion;
   const query = new URLSearchParams(selection());
-  weatherButton.disabled = true;
-  estimateButton.disabled = true;
+  busy(true);
   message("Loading the weather forecast…");
   try {
     const weather = await api("/api/weather?" + query);
@@ -124,8 +169,7 @@ weatherButton.addEventListener("click", async () => {
   } catch (error) {
     if (version === selectionVersion) message(error.message, true);
   } finally {
-    weatherButton.disabled = false;
-    estimateButton.disabled = false;
+    busy(false);
   }
 });
 
@@ -143,7 +187,7 @@ async function initialize() {
     element("hour").value = data.suggested_target.slice(11, 13);
     element("selection").disabled = false;
     element("conditions").disabled = false;
-    await estimate();
+    await refreshLive();
   } catch (error) {
     message(error.message, true);
   }

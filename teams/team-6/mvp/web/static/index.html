@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Compare hourly Citi Bike departure estimates under different weather conditions.">
+  <meta name="description" content="See live Citi Bike availability and forecast hourly departures by station.">
   <title>Station Demand · Citi Bike</title>
   <link rel="stylesheet" href="/assets/styles.css">
   <script defer src="/assets/app.js"></script>
@@ -19,7 +19,7 @@
   <main class="container">
     <div class="intro">
       <h1>Forecast station departures</h1>
-      <p>See how a change in weather could affect departures at a Citi Bike station.</p>
+      <p>See current bike and dock availability, forecast the next hour, or compare weather scenarios.</p>
     </div>
     <div class="layout">
       <form id="inputs" class="panel">
@@ -27,6 +27,7 @@
           <legend>Station and time</legend>
           <label for="station">Station</label>
           <select id="station" name="station" required></select>
+          <button id="live" class="secondary" type="button" disabled>Refresh live forecast</button>
           <div class="fields time-fields">
             <div>
               <label for="date">Date</label>
@@ -57,13 +58,17 @@
       <section class="panel results" aria-labelledby="results-title">
         <h2 id="results-title">Expected departures</h2>
         <p id="result-caption" class="detail">Choose a station and hour to see its estimated departures.</p>
+        <div id="inventory" aria-live="polite" hidden>
+          <strong id="inventory-counts"></strong>
+          <p id="inventory-time" class="detail"></p>
+        </div>
         <div id="output" aria-live="polite" hidden>
           <div class="headline-value"><strong id="estimate-value"></strong><span>departures in this hour</span></div>
           <p id="difference" class="detail"></p>
           <ul id="comparison" aria-label="Departure estimates by model input"></ul>
           <p id="typical" class="detail"></p>
         </div>
-        <small class="model-note">Estimates count recorded trip starts. Model validation covers the next hour. Longer lead times are exploratory.</small>
+        <small class="model-note">Estimates count recorded trip starts. Live station status checks operating availability. The fitted model uses calendar and forecast weather.</small>
       </section>
     </div>
   </main>

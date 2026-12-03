@@ -4,12 +4,21 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from scipy import sparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import poisson_challenger
 import release_backtest
 from mvp_data import WEATHER_FEATURES, ZONE, calendar_features
+
+
+def test_prepared_cohort_cannot_be_used_for_an_earlier_holdout():
+    as_of = release_backtest.issue_time("2026-12-03T05:00:00Z")
+    cutoff = "2026-09-01T02:55:00Z"
+    release_backtest.validate_cohort_cutoff(cutoff, "2026-09-01", as_of)
+    with pytest.raises(ValueError, match="selected after"):
+        release_backtest.validate_cohort_cutoff(cutoff, "2026-08-01", as_of)
 
 
 def test_prepared_comparison_keeps_identical_rows_and_exports_both_families(tmp_path, monkeypatch):

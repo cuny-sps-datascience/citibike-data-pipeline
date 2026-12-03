@@ -36,6 +36,7 @@ button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 3px solid #38a6e6; outline-offset: 3px; }
 .secondary { background: #edf5ff; color: #154c89; border-color: #c0d7ec; font-size: .9rem; }
 .secondary:hover { background: #e0eeff; }
+#live { margin-top: .8rem; }
 #estimate { margin-top: 1.1rem; width: 100%; }
 .detail { color: var(--muted); font-size: .9rem; line-height: 1.5; margin: 0 0 .7rem; }
 #message { margin: .65rem 0 0; }
@@ -43,6 +44,8 @@ button:disabled { opacity: .55; cursor: default; }
 #message:empty { display: none; }
 #message[data-error] { color: #a83331; }
 .results { min-height: 25rem; }
+#inventory { background: #edf5ff; padding: .7rem .8rem; border-radius: .45rem; margin-top: .9rem; }
+#inventory-time { margin: .2rem 0 0; }
 .headline-value { display: grid; margin-block: 1.35rem .65rem; }
 .headline-value strong { color: var(--blue); font-size: clamp(3.1rem, 10vw, 5.2rem); line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.07em; }
 .headline-value span { margin-top: .38rem; }

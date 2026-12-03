@@ -26,13 +26,15 @@ sys.path.insert(0, str(MVP_ROOT / "scripts"))
 from forecast_registry import MODEL_NAME, existing_alias, publish_version
 from mvp_data import SPLITS_COMMON, WEATHER_FEATURES
 from next_hour import issue_time
-from release_backtest import load_release_receipts, month_cutoff, run_backtest
+from release_backtest import MIN_TRAIN_DAYS, load_release_receipts, month_cutoff, read_prepared_panel, run_backtest
 
 dbutils.widgets.text("data_dir", "", "Input volume directory (blank uses Git-folder MVP data)")
 dbutils.widgets.text("historical_panel_root", "", "Versioned expanded panel root (blank uses six stations)")
+dbutils.widgets.text("prepared_panel_dir", "", "Optional compact prepared panel directory")
 dbutils.widgets.text("operation_evidence_path", "", "Optional verified operating-hour Parquet")
 dbutils.widgets.text("weather_class_table", "", "Optional Unity Catalog weather request table")
 dbutils.widgets.text("max_stations", "32", "Maximum stations for expanded runs")
+dbutils.widgets.text("min_train_days", str(MIN_TRAIN_DAYS), "Minimum initial training days")
 dbutils.widgets.text("evaluation_start", SPLITS_COMMON["test"][0], "First evaluation date in New York")
 dbutils.widgets.text("evaluation_end", SPLITS_COMMON["test"][1], "Last evaluation date in New York")
 dbutils.widgets.text("artifact_root", "/Volumes/workspace/citibike_3h/exports/team6_next_hour",
@@ -73,10 +75,20 @@ client = MlflowClient()
 
 with mlflow.start_run(run_name="release-aware-next-hour") as run:
     panel_root = dbutils.widgets.get("historical_panel_root").strip()
+    prepared_path = dbutils.widgets.get("prepared_panel_dir").strip()
     operation_path = dbutils.widgets.get("operation_evidence_path").strip()
     weather_class_table = dbutils.widgets.get("weather_class_table").strip()
     panel_inputs = {}
-    if panel_root:
+    if prepared_path:
+        if panel_root or operation_path or weather_class_table:
+            raise ValueError("Choose either a compact prepared panel or historical panel inputs.")
+        prepared_dir = Path(prepared_path)
+        panel_inputs = read_prepared_panel(prepared_dir)
+        coverage = pd.read_csv(prepared_dir / "coverage.csv", dtype={"station_id": str})
+        display(coverage)
+        mlflow.log_table(coverage, "station_coverage.json")
+        mlflow.set_tag("prepared_panel_dir", prepared_path)
+    elif panel_root:
         from expanded_panel import PANEL_ROOT, prepare_expanded_panel
 
         spark.conf.set("spark.sql.session.timeZone", "UTC")
@@ -114,7 +126,8 @@ with mlflow.start_run(run_name="release-aware-next-hour") as run:
     elif operation_path or weather_class_table:
         raise ValueError("Set historical_panel_root when supplying expanded-panel inputs.")
     report = run_backtest(
-        data_dir, model_dir, fit_cutoff, receipts, evaluation_window=evaluation_window, **panel_inputs,
+        data_dir, model_dir, fit_cutoff, receipts, evaluation_window=evaluation_window,
+        min_train_days=int(dbutils.widgets.get("min_train_days")), **panel_inputs,
     )
     mlflow.log_params({
         **report["settings"], "release_basis": report["release_basis"],
