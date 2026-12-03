@@ -80,9 +80,22 @@ def existing_alias(client, model_name, alias):
         return None
 
 
-def score_registered(model_name, alias, request):
+def load_registered(model_name, alias, model_version=""):
+    """Resolve the version once for weather selection and scoring."""
     mlflow.set_registry_uri("databricks-uc")
-    client = MlflowClient()
-    version_number = str(client.get_model_version_by_alias(model_name, alias).version)
+    if model_version:
+        if not model_version.isascii() or not model_version.isdecimal() or int(model_version) < 1:
+            raise ValueError("A pinned registry version must be a positive integer.")
+        version_number = str(int(model_version))
+    else:
+        version_number = str(MlflowClient().get_model_version_by_alias(model_name, alias).version)
     model = mlflow.pyfunc.load_model(f"models:/{model_name}/{version_number}")
-    return model.predict(request).assign(model_name=model_name, model_alias=alias, model_version=version_number)
+    return model, {
+        "model_name": model_name, "model_alias": "explicit" if model_version else alias,
+        "model_version": version_number,
+    }
+
+
+def score_registered(model_name, alias, request):
+    model, identity = load_registered(model_name, alias)
+    return model.predict(request).assign(**identity)

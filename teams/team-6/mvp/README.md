@@ -2,6 +2,30 @@
 
 For the post-demo next-hour model, see [Databricks training, scoring, and source plan](databricks/README.md).
 
+## Station forecast web demo
+
+Choose a station and a New York date and hour. Compare the calendar estimate with editable weather inputs. For hours in the next seven days, you can load Open-Meteo ECMWF weather and compare your changes against that forecast. Longer lead times are exploratory. The demo uses the six stations in the supplied model bundle.
+
+From the Team 6 directory in a Python 3.11–3.13 environment:
+
+```sh
+python -m pip install -r mvp/requirements.txt 'Flask>=3,<4'
+python mvp/scripts/next_hour.py /tmp/team6-demo-model
+python mvp/web/app.py /tmp/team6-demo-model
+```
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Train the demo bundle once and reuse it, or pass a downloaded Databricks model bundle to `app.py`. The weather form works with manually entered values when the forecast service is unavailable.
+
+### Live site handoff
+
+The end goal is a hosted station forecast site that combines the shared next-hour scorer with Citi Bike's live GBFS feeds. The current Flask demo runs locally and supports live Open-Meteo weather and manually edited scenarios. The Databricks workspace has no forecast app deployed yet.
+
+1. Use the bundle's string trip station ID to resolve a dated GBFS UUID. Display current bikes, docks, operating status, and the feed and station-report timestamps. Use fresh operating flags to tell the user when the station is closed or its status is unknown. Forecasts for open stations continue through the shared Python scorer. [Official live feed](https://gbfs.citibikenyc.com/gbfs/gbfs.json)
+2. Fit and evaluate an inventory challenger using archived snapshots available at issue time. Compare calendar and weather against the same models with bike and dock counts on identical training and test rows. Add live inventory to model inference once the comparison establishes its contribution and the effect of missing snapshots. [Station expansion handoff](databricks/README.md#station-expansion-handoff)
+3. Deploy the Flask app with the verified model bundle in Databricks Apps and verify live status, weather, scoring, and stale-feed handling against the running URL. Databricks Apps can run the shared Python scorer. Free Edition apps stop automatically after 24 hours, which makes that host suitable for course demos. Sustained availability needs a host with a longer runtime. [Databricks app deployment](https://docs.databricks.com/aws/en/dev-tools/databricks-apps/deploy) · [Free Edition limits](https://docs.databricks.com/aws/en/getting-started/free-edition-limitations)
+
+## Original MVP study
+
 Scope agreed 11/6: few stations, deep history, departures as the target, three models compared
 (calendar only → + weather → + weather + subway). This folder holds the data prep and **model 1**.
 
@@ -60,17 +84,9 @@ Beats baseline at all 6 stations (4–17%). Horizons 1–3 score identically —
 metrics in `model1/report.json`; every test prediction in `model1/predictions.parquet`.
 "Recent-count lags" are not planned: the team ruled them out because trip counts are not available live.
 
-## Play with it
-Two notebooks, both run in Colab with nothing installed (or locally: `pip install -r requirements.txt && jupyter lab`).
+## Archived Colab demos
 
-**Model 1** — [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/jamilton08/citibike-data-pipeline/blob/jonathan/mvp-6-stations-model1/teams/team-6/mvp/play_model1.ipynb)
-`play_model1.ipynb`: pick a station/week and see predicted vs actual, error by hour of day, the worst-missed days,
-ask the model about any date/hour, and retrain with features switched off.
-
-**Model 2** — [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/jamilton08/citibike-data-pipeline/blob/jonathan/mvp-6-stations-model1/teams/team-6/mvp/play_model2.ipynb)
-`play_model2.ipynb`: model 1 vs model 2 for any station/week with the weather forecast underneath, rainy vs dry hours,
-whether model 2 fixed the days model 1 missed worst, a what-if (same hour, different weather), and retraining with
-weather features switched off.
+The [calendar notebook](archive/play_model1.ipynb) and [weather notebook](archive/play_model2.ipynb) preserve the original MVP analysis. To run locally, install `requirements.txt` and start Jupyter from `mvp/`.
 
 ## Model 2 — calendar + forecast weather (`scripts/train_compare.py`)
 Model 1 is **retrained** (not re-scored) on the common window, and models 1 and 2 are trained and scored on

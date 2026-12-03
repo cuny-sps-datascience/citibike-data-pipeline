@@ -26,10 +26,31 @@ FIELDS = {
 }
 
 
-def collect_forecasts() -> tuple[pd.DataFrame, list[str]]:
+def forecast_locations(stations: pd.DataFrame) -> dict[int, tuple[float, float]]:
+    """Resolve one exact weather request location per class in the station map."""
+    classes = stations.weather_request_class.dropna()
+    locations = {key: LOCATIONS[key] for key in classes.unique() if key in LOCATIONS}
+    coordinates = {"request_latitude", "request_longitude"}
+    if coordinates.issubset(stations.columns):
+        requests = stations[["weather_request_class", "request_latitude", "request_longitude"]]
+        requests = requests.dropna().drop_duplicates()
+        if (requests.weather_request_class.duplicated().any()
+                or not requests.request_latitude.between(-90, 90).all()
+                or not requests.request_longitude.between(-180, 180).all()):
+            raise ValueError("Expected one valid weather request location per class.")
+        locations.update({key: (lat, lon) for key, lat, lon in requests.itertuples(index=False, name=None)})
+    return locations
+
+
+def collect_forecasts(locations=None, target_hour=None) -> tuple[pd.DataFrame, list[str]]:
+    locations = LOCATIONS if locations is None else locations
+    period = {"forecast_hours": 4}
+    if target_hour is not None:
+        hour = target_hour.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M")
+        period = {"start_hour": hour, "end_hour": hour}
     rows = []
     errors = []
-    for class_id, (latitude, longitude) in LOCATIONS.items():
+    for class_id, (latitude, longitude) in locations.items():
         query = urlencode({
             "latitude": latitude,
             "longitude": longitude,
@@ -39,7 +60,7 @@ def collect_forecasts() -> tuple[pd.DataFrame, list[str]]:
             "wind_speed_unit": "mph",
             "timezone": "UTC",
             "models": "ecmwf_ifs",
-            "forecast_hours": 4,
+            **period,
         })
         requested_at = pd.Timestamp.now(tz="UTC")
         try:

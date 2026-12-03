@@ -3,25 +3,15 @@
 import numpy as np
 import pandas as pd
 
+from forecast_storage import OUTCOME_KEY, normalize_predictions
 from mvp_data import ZONE
 from next_hour import issue_time, poisson_log_loss
 from release_backtest import label_maturity
 
-OUTCOME_KEY = ["station_id", "target_hour_utc"]
-FORECAST_KEY = [*OUTCOME_KEY, "issued_at_utc", "model_name", "model_version"]
-
 
 def evaluate_predictions(predictions, actuals, receipts, as_of):
     as_of = issue_time(as_of)
-    predictions = predictions.assign(
-        station_id=predictions.station_id.astype(str),
-        target_hour_utc=pd.to_datetime(predictions.target_hour_utc, utc=True),
-        issued_at_utc=pd.to_datetime(predictions.issued_at_utc, utc=True),
-    ).drop_duplicates()
-    if predictions.duplicated(FORECAST_KEY).any():
-        raise ValueError("The same forecast key has conflicting saved rows.")
-    if not (predictions.issued_at_utc < predictions.target_hour_utc).all():
-        raise ValueError("Each prediction must be issued before the target hour.")
+    predictions = normalize_predictions(predictions)
 
     observed = actuals[["station_id", "hour_utc", "departures"]].rename(
         columns={"hour_utc": "target_hour_utc", "departures": "actual_departures"}

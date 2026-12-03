@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Compare hourly Citi Bike departure estimates under different weather conditions.">
+  <title>Station Demand · Citi Bike</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container masthead">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>Citi Bike <strong>Station Demand</strong></span>
+      <span class="course">DATA 622 · Team 6</span>
+    </div>
+  </header>
+  <main class="container">
+    <div class="intro">
+      <h1>Forecast station departures</h1>
+      <p>See how a change in weather could affect departures at a Citi Bike station.</p>
+    </div>
+    <div class="layout">
+      <form id="inputs" class="panel">
+        <fieldset id="selection" disabled>
+          <legend>Station and time</legend>
+          <label for="station">Station</label>
+          <select id="station" name="station" required></select>
+          <div class="fields time-fields">
+            <div>
+              <label for="date">Date</label>
+              <input type="date" id="date" name="date" required>
+            </div>
+            <div>
+              <label for="hour">Hour · New York</label>
+              <select id="hour" name="hour" required></select>
+            </div>
+          </div>
+        </fieldset>
+        <fieldset id="conditions" disabled>
+          <legend>Weather scenario</legend>
+          <p class="detail">Load weather for the selected hour or enter a scenario. Edit any value to compare the two.</p>
+          <button id="load-weather" class="secondary" type="button">Load Open-Meteo forecast</button>
+          <p id="weather-receipt" class="detail" hidden></p>
+          <div class="fields weather-fields">
+            <div><label for="forecast_temperature_f">Temperature · °F</label><input type="number" step="any" id="forecast_temperature_f" value="65" required></div>
+            <div><label for="forecast_wind_speed_mph">Wind · mph</label><input type="number" step="any" min="0" id="forecast_wind_speed_mph" value="7" required></div>
+            <div><label for="forecast_precipitation_in">Precipitation · in</label><input type="number" step="any" min="0" id="forecast_precipitation_in" value="0" required></div>
+            <div><label for="forecast_rain_in">Rain · in</label><input type="number" step="any" min="0" id="forecast_rain_in" value="0" required></div>
+            <div><label for="forecast_snowfall_in">Snowfall · in</label><input type="number" step="any" min="0" id="forecast_snowfall_in" value="0" required></div>
+          </div>
+        </fieldset>
+        <button id="estimate" type="submit" disabled>Compare departure estimates</button>
+        <p id="message" class="detail" role="status"></p>
+      </form>
+      <section class="panel results" aria-labelledby="results-title">
+        <h2 id="results-title">Expected departures</h2>
+        <p id="result-caption" class="detail">Choose a station and hour to see its estimated departures.</p>
+        <div id="output" aria-live="polite" hidden>
+          <div class="headline-value"><strong id="estimate-value"></strong><span>departures in this hour</span></div>
+          <p id="difference" class="detail"></p>
+          <ul id="comparison" aria-label="Departure estimates by model input"></ul>
+          <p id="typical" class="detail"></p>
+        </div>
+        <small class="model-note">Estimates count recorded trip starts. Model validation covers the next hour. Longer lead times are exploratory.</small>
+      </section>
+    </div>
+  </main>
+  <template id="comparison-row">
+    <li>
+      <div class="bar-label"><span></span><strong></strong></div>
+      <div class="track" aria-hidden="true"><div class="bar"></div></div>
+    </li>
+  </template>
+</body>
+</html>

@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from live_weather import collect_forecasts
-from next_hour import WEATHER_FEATURES, demand_curves, issue_time, latest_forecasts, poisson_log_loss
+from live_weather import LOCATIONS, collect_forecasts, forecast_locations
+from next_hour import WEATHER_FEATURES, attach_curve, demand_curves, issue_time, latest_forecasts, poisson_log_loss
 
 
 def test_curves_preserve_zero_and_scale_by_station_hour():
@@ -27,6 +27,35 @@ def test_curves_preserve_zero_and_scale_by_station_hour():
 def test_count_log_loss_includes_valid_zero_counts():
     np.testing.assert_allclose(poisson_log_loss([0, 2], [0, 2]), [0.1, 2 - np.log(2)])
     assert poisson_log_loss([8], [8])[0] < poisson_log_loss([8], [2])[0]
+
+
+def test_curve_falls_back_to_training_mean_for_unobserved_hour():
+    curve = demand_curves(pd.DataFrame({
+        "station_id": ["A", "A"],
+        "t_dow": [0, 0],
+        "t_hour": [8, 9],
+        "departures": [0, 20],
+    }))
+    row = pd.DataFrame({"station_id": ["A"], "t_dow": [0], "t_hour": [10]})
+
+    attached = attach_curve(row, curve).iloc[0]
+
+    assert attached.typical_departures == 10
+    assert attached.observed_hours == 0
+    assert attached.comparison_weight > 0
+    with pytest.raises(ValueError, match="fitted demand curve"):
+        attach_curve(row.assign(station_id="B"), curve)
+
+
+def test_forecast_locations_uses_bundle_request_coordinates():
+    stations = pd.DataFrame({
+        "weather_request_class": [19, 47, 47, 48],
+        "request_latitude": [None, 40.84, 40.84, None],
+        "request_longitude": [None, -73.94, -73.94, None],
+    })
+    assert forecast_locations(stations) == {19: LOCATIONS[19], 47: (40.84, -73.94)}
+    with pytest.raises(ValueError, match="one valid weather request location"):
+        forecast_locations(stations.assign(request_latitude=[None, 40.84, 40.85, None]))
 
 
 def test_forecast_selection_rejects_future_stale_wrong_target_and_missing():

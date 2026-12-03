@@ -52,8 +52,21 @@ def attach_curve(frame: pd.DataFrame, curve: pd.DataFrame) -> pd.DataFrame:
     out = frame.assign(station_id=frame.station_id.astype(str)).merge(
         curve, on=CURVE_KEY, how="left", validate="many_to_one"
     )
-    if out.typical_departures.isna().any():
+    missing = out.typical_departures.isna()
+    if not missing.any():
+        return out
+    averages = curve.groupby("station_id").station_average.first()
+    rates = out.loc[missing, "station_id"].map(averages)
+    if rates.isna().any():
         raise ValueError("Station, weekday and hour must exist in the fitted demand curve.")
+    # A fitted station can lack an individual weekday/hour cell in a sparse panel.
+    # Mark the fallback and use the station's training-only mean.
+    weight_scale = (1 / curve.typical_departures.clip(lower=WEIGHT_FLOOR)).mean()
+    out.loc[missing, "typical_departures"] = rates
+    out.loc[missing, "station_average"] = rates
+    out.loc[missing, "observed_hours"] = 0
+    out.loc[missing, "demand_index"] = np.where(rates.gt(0), 100.0, np.nan)
+    out.loc[missing, "comparison_weight"] = 1 / (rates.clip(lower=WEIGHT_FLOOR) * weight_scale)
     return out
 
 
@@ -66,9 +79,8 @@ def poisson_log_loss(counts, rates) -> np.ndarray:
 
 def load_next_hour(data_dir: Path, splits=SPLITS_COMMON) -> pd.DataFrame:
     trip_hours = load_hourly(data_dir / "trips_6stations_hourly.parquet")
-    frame = build_frame(trip_hours, splits=splits)
-    next_hour = frame.loc[frame.horizon.eq(NEXT_HOUR)].copy()
-    next_hour = add_weather(next_hour, data_dir)
+    frame = build_frame(trip_hours, splits=splits, horizons=(NEXT_HOUR,))
+    next_hour = add_weather(frame, data_dir)
     if next_hour.duplicated(["station_id", "target_hour_utc"]).any():
         raise ValueError("Expected one next-hour label per station and target hour.")
     return next_hour
@@ -155,14 +167,17 @@ def fit_and_save(data_dir: Path, model_dir: Path) -> dict:
 
 
 def metric_row(group: pd.DataFrame, model: str, split: str) -> dict:
-    loss = poisson_log_loss(group[TARGET], group[f"pred_{model}"])
+    predictions = group[f"pred_{model}"]
+    loss = poisson_log_loss(group[TARGET], predictions)
+    errors = group[TARGET] - predictions
     return {
         "split": split,
         "model": model,
         "rows": int(len(group)),
         "poisson_log_loss": float(loss.mean()),
         "weighted_poisson_log_loss": float(np.average(loss, weights=group.comparison_weight)),
-        "mae": float(np.abs(group[TARGET] - group[f"pred_{model}"]).mean()),
+        "mae": float(np.abs(errors).mean()),
+        "rmse": float(np.sqrt(np.square(errors).mean())),
     }
 
 
@@ -188,29 +203,20 @@ def latest_forecasts(forecasts: pd.DataFrame, as_of: pd.Timestamp, target: pd.Ti
     return eligible.sort_values("received_at_utc").drop_duplicates("weather_request_class", keep="last")
 
 
-def score_next_hour(model_dir: Path, as_of, mode="both", station_id="", forecasts=None) -> pd.DataFrame:
-    if mode not in MODEL_FEATURES:
-        raise ValueError(f"Choose one of {', '.join(MODEL_FEATURES)}.")
+def station_hour_features(model_dir: Path, target, station_id=""):
     manifest = json.loads((model_dir / "manifest.json").read_text())
     stations = pd.read_parquet(model_dir / "stations.parquet")
     if station_id:
         stations = stations.loc[stations.station_id.eq(station_id)]
     if stations.empty:
-        raise ValueError("Choose a station ID from the six-station training cohort.")
-    as_of = issue_time(as_of)
-    target = as_of.floor("h") + pd.Timedelta(hours=1)
-    frame = calendar_features(stations.assign(target_hour_utc=target, issued_at_utc=as_of))
+        raise ValueError("Choose a station ID from the training cohort.")
+    frame = calendar_features(stations.assign(target_hour_utc=target))
     frame = attach_curve(frame, pd.read_parquet(model_dir / "demand_curves.parquet"))
     frame["station_id"] = pd.Categorical(frame.station_id, categories=manifest["station_ids"])
-    frame["model_used"] = "calendar"
-    if mode != "calendar" and forecasts is not None and not forecasts.empty:
-        frame = frame.merge(latest_forecasts(forecasts, as_of, target), on="weather_request_class",
-                            how="left", validate="many_to_one")
-        frame.loc[frame.received_at_utc.notna(), "model_used"] = mode
-    else:
-        frame["received_at_utc"] = pd.Series(pd.NaT, index=frame.index, dtype="datetime64[ns, UTC]")
-        frame["weather_source"] = pd.Series(pd.NA, index=frame.index, dtype="string")
-        frame[WEATHER_FEATURES] = np.nan
+    return frame, manifest
+
+
+def predict_station_hours(model_dir: Path, frame: pd.DataFrame, manifest: dict) -> pd.DataFrame:
     family = manifest.get("estimator_family", "lightgbm")
     for name, rows in frame.groupby("model_used").groups.items():
         if family == "poisson_glm":
@@ -223,9 +229,41 @@ def score_next_hour(model_dir: Path, as_of, mode="both", station_id="", forecast
         frame.loc[rows, "predicted_departures"] = np.maximum(rates, RATE_FLOOR)
     frame["relative_to_typical"] = frame.predicted_departures.div(frame.typical_departures.replace(0, np.nan))
     frame["target_new_york"] = frame.target_hour_utc.dt.tz_convert("America/New_York").astype(str)
-    frame["requested_model"] = mode
     frame["estimator_family"] = family
     frame["bundle_version"] = manifest.get("bundle_version") or model_dir.name
+    return frame
+
+
+def score_weather_scenarios(model_dir: Path, target, station_id, scenarios) -> pd.DataFrame:
+    """Compare a calendar estimate with user-supplied weather for the same station and hour."""
+    target = issue_time(target)
+    if not station_id or target != target.floor("h"):
+        raise ValueError("Choose one station and a target at the start of an hour.")
+    frame, manifest = station_hour_features(model_dir, target, station_id)
+    frames = [frame.assign(scenario="calendar", model_used="calendar")]
+    for name, weather in scenarios.items():
+        frames.append(frame.assign(scenario=name, model_used="both", **weather))
+    return predict_station_hours(model_dir, pd.concat(frames, ignore_index=True), manifest)
+
+
+def score_next_hour(model_dir: Path, as_of, mode="both", station_id="", forecasts=None) -> pd.DataFrame:
+    if mode not in MODEL_FEATURES:
+        raise ValueError(f"Choose one of {', '.join(MODEL_FEATURES)}.")
+    as_of = issue_time(as_of)
+    target = as_of.floor("h") + pd.Timedelta(hours=1)
+    frame, manifest = station_hour_features(model_dir, target, station_id)
+    frame.insert(frame.columns.get_loc("target_hour_utc") + 1, "issued_at_utc", as_of)
+    frame["model_used"] = "calendar"
+    if mode != "calendar" and forecasts is not None and not forecasts.empty:
+        frame = frame.merge(latest_forecasts(forecasts, as_of, target), on="weather_request_class",
+                            how="left", validate="many_to_one")
+        frame.loc[frame.received_at_utc.notna(), "model_used"] = mode
+    else:
+        frame["received_at_utc"] = pd.Series(pd.NaT, index=frame.index, dtype="datetime64[ns, UTC]")
+        frame["weather_source"] = pd.Series(pd.NA, index=frame.index, dtype="string")
+        frame[WEATHER_FEATURES] = np.nan
+    frame = predict_station_hours(model_dir, frame, manifest)
+    frame.insert(frame.columns.get_loc("estimator_family"), "requested_model", mode)
     return frame
 
 
