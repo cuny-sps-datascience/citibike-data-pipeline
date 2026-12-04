@@ -1,5 +1,7 @@
 # Team 6 Citi Bike weather and subway datasets
 
+For the station departure forecast, start with the [Databricks runbook and grading plan](mvp/databricks/README.md). The [local forecast demo](mvp/README.md#station-forecast-web-demo) compares weather scenarios for a selected station and hour.
+
 [Download the five-table dataset ZIP (69.09 MiB)](https://github.com/cuny-sps-datascience/citibike-data-pipeline/releases/download/team-6-weather-subway-2026-10-23/citibike_weather_subway_handoff_20261023T174914038037Z.zip)
 
 We prepared these datasets to test whether forecast weather and recent subway alerts help predict Citi Bike departures in the next three hours. The weather archive stores horizons 1–6, so we can keep the first three for our proposed models without rebuilding the weather data.
