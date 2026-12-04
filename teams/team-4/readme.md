@@ -11,6 +11,10 @@ Question: for a station that is not stocked out right now, will it run out of bi
 ## Files in this folder
 
 * `model_experiments.ipynb`: the instructor's `4-train-sklearn-FE` notebook plus our added cells (held out evaluation, gradient boosting, weather tests). Outputs are cleared. It runs in a Databricks Free Edition workspace and needs the tables described below.
+* `station_features.py`: the instructor's feature file plus `cell_x` and `cell_y`.
+* `3-gold-features-team_4.ipynb`: builds our gold tables with that feature file.
+* `4-train-treeboost-team_4.ipynb`: our version of `4-train-sklearn-FE`, which trains and registers the boosted tree models.
+* `5-predict-stations-team_4.ipynb`: scores live stations with the boosted tree models.
 
 ## Data and period
 
@@ -100,6 +104,8 @@ The production model is the instructor's geographic logistic regression from `4-
 
 All three use serverless compute with retries set to 0, since the next scheduled run covers a failed one. `publish_page` stays at its default of false, so no page is uploaded. Predictions go to `workspace.default.station_predictions`, with one row per station per run.
 
+On December 2 we paused `predict-stations` and replaced it with `predict-stations-hgb`, which runs our boosted tree models (see the next section). The poller and cleanup jobs are unchanged.
+
 The `run_mode` parameter is required. A scheduled job uses each widget's default unless the job passes a value, and the default is dev, which writes to `station_predictions_dev` instead.
 
 ### Environment
@@ -126,6 +132,38 @@ The instructor offered to run the prediction job in the class workspace, which i
 3. The models trained there with the same notebook and settings, then promoted to `champion`.
 4. The same environment pins.
 
+## Boosted tree models (team 4 pipeline)
+
+Status as of December 2, 2026. These are our own versions of the instructor's notebooks, running the gradient boosting model from `model_experiments.ipynb` (scikit-learn's `HistGradientBoostingClassifier`, without weather).
+
+### What changed from the instructor's files
+
+* `station_features.py` adds `cell_x = floor((lon + 74) * 84.3)` and `cell_y = floor((lat - 40.7) * 111.2)`. These are the two halves of `geographic_cell` kept as numbers, each about 1 km. Missing locations stay null, which the trees handle.
+* `3-gold-features-team_4` writes `gold_station_predictors_team4` and `gold_station_targets_team4`, so the instructor's gold tables are never overwritten.
+* `4-train-treeboost-team_4` drops the impute, scale, and one hot steps, since trees split on thresholds and handle missing values themselves. It uses `cell_x` and `cell_y` instead of `geographic_cell`, tunes `max_leaf_nodes` over [15, 31, 63] with `learning_rate` 0.1, `max_iter` 200, and `min_samples_leaf` 100, and registers `bike_stockout_hgb` and `dock_stockout_hgb`. Early stopping is off, because its random holdout would mix future polls into training.
+* `5-predict-stations-team_4` loads the hgb models, passes the same columns in the same order as training, and writes to `station_predictions_hgb`. A separate table is needed because the predict notebook skips any poll already in its table, so two jobs sharing one table would block each other.
+* Both notebooks pin `scikit-learn==1.7.2`, `pandas==2.3.3`, and `skops==0.16.0` (training also needs `scikit-lego==0.9.9`).
+
+### Comparison with logistic regression
+
+The training notebook also scores the instructor's logistic regression (C = 0.3) on the same sample and the same folds: the expanding window split with a 30 day first fold, 7 day validation folds, and a 40 minute gap. Data runs from August 21 to November 29, which gives 10 folds, and we used a 5% sample to keep the run time down on Free Edition.
+
+Cross validated log loss (lower is better):
+
+| Model | Bikes | Docks |
+| --- | --- | --- |
+| Base rate | 0.0931 | 0.1402 |
+| Logistic regression | 0.0518 | 0.0740 |
+| Boosted trees | 0.0575 | 0.0746 |
+
+The boosted trees did not beat logistic regression on log loss, even though they ranked stations better on PR AUC in our earlier experiments. Log loss also rewards calibration, and the grid picked the smallest tree size (15 leaves) for both outcomes, which suggests the trees are too flexible and become overconfident on new weeks. We deployed them anyway so our own model runs end to end, and we plan to retune with smaller trees in the next retrain.
+
+### Live status
+
+* Version 1 of both hgb models was promoted to `champion` on December 1.
+* `predict-stations-hgb` has scored all 2,519 stations every 30 minutes since December 2 at 04:30 UTC, using the same live tables as before.
+* Cost for a full day with this job is pending and will come from the instructor's system tables query.
+
 ## Limits
 
 * We compared several variants on the same test week, so gaps are indicative. A new weekly export would give a fresh week to confirm.
@@ -139,8 +177,10 @@ The instructor offered to run the prediction job in the class workspace, which i
 
 * Set up the weekly training job: download silver, build gold features, then train and register a new challenger. Promotion to champion stays manual, after comparing it with the current version.
 * Move the prediction job to the main workspace.
-* Run the instructor's cost query and the log loss chart to measure production performance.
-* Compare gradient boosting and weather on log loss and log the runs to MLflow.
+* Run the instructor's cost query for a full day of the boosted tree job.
+* Build a team 4 version of `4-publish-log-loss-chart` for the hgb models and compare live log loss with cross validation.
+* Retune the boosted trees with smaller trees, a lower learning rate, and a larger `min_samples_leaf`, and compare with logistic regression on the same folds.
+* Test weather features in the boosted tree pipeline on log loss.
 * Build a weather archive (raw, then silver) the way the station archive is built.
 * Build 15 and 60 minute targets.
 * Add station history features, such as typical availability at each hour of the week.
