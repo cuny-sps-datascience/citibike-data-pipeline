@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 
 from mvp_data import MVP_ROOT, TARGET, WEATHER_FEATURES, ZONE
-from release_backtest import month_cutoff
 
 STATION_HOUR = ["station_id", "target_hour_utc"]
 WEATHER_HOUR = ["weather_request_class", "target_hour_utc"]
@@ -39,14 +38,7 @@ def target_grid(stations, start, end):
     return frame.merge(stations[["station_id", "weather_request_class"]], on="station_id", validate="many_to_one")
 
 
-def build_model_inputs(staging, start, end, first_evaluation, weather_path=None):
-    stations = read_station_map(staging)
-    frame = target_grid(stations, start, end)
-    frame["target_date_local"] = frame.target_hour_utc.dt.tz_convert(ZONE).dt.strftime("%Y-%m-%d")
-    operation = pd.read_parquet(staging / "operation" / "operating_hours.parquet")
-    departures = pd.read_parquet(staging / "trips" / "observed_departures.parquet")
-    releases = pd.read_parquet(staging / "trips" / "daily_release_receipts.parquet")
-    frame = frame.merge(operation, on=STATION_HOUR, how="left", validate="one_to_one")
+def with_verified_counts(frame, departures, releases):
     frame = frame.merge(departures[STATION_HOUR + [TARGET]], on=STATION_HOUR, how="left", validate="one_to_one")
     frame = frame.merge(releases, on="target_date_local", how="left", validate="many_to_one")
     target = frame.target_hour_utc
@@ -59,6 +51,28 @@ def build_model_inputs(staging, start, end, first_evaluation, weather_path=None)
         & frame.operation_verified_at_utc.ge(target + HOUR)
     )
     frame[TARGET] = frame[TARGET].fillna(0).where(frame.label_eligible).astype("Int64")
+    return frame
+
+
+def station_month_coverage(frame):
+    return frame.groupby(["station_id", "target_month"]).agg(
+        station_hours=("target_hour_utc", "size"), labels=("label_eligible", "sum"),
+        zero_labels=("supported_zero", "sum"), weather=("weather_eligible", "sum"),
+        matched=("matched", "sum"), matched_inventory=("matched_inventory", "sum"),
+    ).reset_index()
+
+
+def build_model_inputs(staging, start, end, first_evaluation, weather_path=None):
+    from release_backtest import month_cutoff
+
+    stations = read_station_map(staging)
+    frame = target_grid(stations, start, end)
+    frame["target_date_local"] = frame.target_hour_utc.dt.tz_convert(ZONE).dt.strftime("%Y-%m-%d")
+    operation = pd.read_parquet(staging / "operation" / "operating_hours.parquet")
+    departures = pd.read_parquet(staging / "trips" / "observed_departures.parquet")
+    releases = pd.read_parquet(staging / "trips" / "daily_release_receipts.parquet")
+    frame = frame.merge(operation, on=STATION_HOUR, how="left", validate="one_to_one")
+    frame = with_verified_counts(frame, departures, releases)
 
     archive = pd.read_parquet(weather_path or staging / "weather" / "forecast_weather.parquet")
     frame = frame.merge(archive, on=WEATHER_HOUR, how="left", validate="many_to_one")
@@ -82,11 +96,7 @@ def build_model_inputs(staging, start, end, first_evaluation, weather_path=None)
     frame["matched_inventory"] = frame.matched & frame.inventory_eligible
     frame["supported_zero"] = frame[TARGET].eq(0).fillna(False)
     frame["target_month"] = frame.target_date_local.str[:7]
-    coverage = frame.groupby(["station_id", "target_month"]).agg(
-        station_hours=("target_hour_utc", "size"), labels=("label_eligible", "sum"),
-        zero_labels=("supported_zero", "sum"), weather=("weather_eligible", "sum"),
-        matched=("matched", "sum"), matched_inventory=("matched_inventory", "sum"),
-    ).reset_index()
+    coverage = station_month_coverage(frame)
     fit_cutoff = month_cutoff(first_evaluation[:7])
     fitting_rows = frame.loc[
         frame.matched & frame.label_available_at_utc.lt(fit_cutoff)
@@ -104,6 +114,8 @@ def build_model_inputs(staging, start, end, first_evaluation, weather_path=None)
 
 
 def main():
+    from release_backtest import month_cutoff
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("staging_root", type=Path)
     parser.add_argument("output", type=Path)

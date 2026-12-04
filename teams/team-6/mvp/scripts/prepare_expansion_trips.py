@@ -34,9 +34,11 @@ def official_releases(index):
     releases = {}
     for record in xml.findall("{*}Contents"):
         key = record.findtext("{*}Key")
-        name = re.fullmatch(r"(\d{4})(\d{2})-citibike-tripdata\.zip", key)
+        name = re.fullmatch(r"(\d{4})(0[1-9]|1[0-2])-citibike-tripdata(?:\.csv)?\.zip", key)
         if name:
             month = f"{name[1]}-{name[2]}"
+            if month in releases:
+                raise ValueError(f"Multiple official NYC whole-month archives for {month}.")
             releases[month] = {
                 "key": key,
                 "available_at_utc": pd.Timestamp(record.findtext("{*}LastModified")),
@@ -74,7 +76,7 @@ def previous_ride_keys(published, ledger, rides):
     return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=CANONICAL_FIELDS)
 
 
-def count_new_archive(path, month, stations, first_month, published, ledger):
+def read_archive_cohort(path, stations):
     cohort = []
     days = Counter()
     members = []
@@ -95,22 +97,30 @@ def count_new_archive(path, month, stations, first_month, published, ledger):
         raise ValueError(f"No candidate departures found in {path}")
     if any(not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) for day in days):
         raise ValueError(f"Malformed calendar dates in {path}")
-    month_days = pd.date_range(f"{month}-01", periods=pd.Period(month).days_in_month)
-    if not all(day in days for day in month_days.strftime("%Y-%m-%d")):
-        raise ValueError(f"Archive {path} does not have starts on every expected date")
-
     rides = pd.concat(cohort, ignore_index=True)
     rides["start_station_id"] = rides.start_station_id.str.strip()
     rides["end_station_id"] = rides.end_station_id.str.strip()
     rides["target_hour_utc"] = to_utc(rides.started_at).dt.floor("h")
     rides["started_at_local"] = pd.to_datetime(rides.pop("started_at"), format="mixed", errors="coerce")
     rides["ended_at_local"] = pd.to_datetime(rides.pop("ended_at"), format="mixed", errors="coerce")
+    return rides, days, members
+
+
+def count_new_archive(path, month, stations, first_month, published=None, ledger=(), *, previous_keys=None):
+    rides, days, members = read_archive_cohort(path, stations)
+    month_days = pd.date_range(f"{month}-01", periods=pd.Period(month).days_in_month)
+    if not all(day in days for day in month_days.strftime("%Y-%m-%d")):
+        raise ValueError(f"Archive {path} does not have starts on every expected date")
+
     uncertain = int(rides.target_hour_utc.isna().sum())
     rides = rides.loc[rides.target_hour_utc.notna()].copy()
     target_month = rides.started_at_local.dt.strftime("%Y-%m")
     rides = rides.loc[target_month.ge(first_month)].copy()
     spilling = rides.loc[target_month.ne(month)]
-    previous = previous_ride_keys(published, ledger, spilling)
+    previous = (
+        previous_ride_keys(published, ledger, spilling) if previous_keys is None
+        else previous_keys.loc[previous_keys.ride_id.isin(spilling.ride_id), CANONICAL_FIELDS].copy()
+    )
     removed = 0
     if not previous.empty:
         previous["ride_id"] = previous.ride_id.astype(str)

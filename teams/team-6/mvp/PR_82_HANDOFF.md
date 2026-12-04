@@ -34,4 +34,6 @@ All 22 local tests passed, including the Spark replay cutoff test. A separate Da
 
 ## Submission gaps
 
+A separate December 4–11 Databricks workflow checks scoring coverage and the official trip archive each day. It gates October training and testing on a verified November download and successful October label validation. The initial daily check and fresh September benchmark both completed. [Week-long background run](submission/RUNBOOK.md#december-411-background-run)
+
 The September metrics measure historical holdout performance. The live Delta check and hourly job provide operational evidence. Four weeks of production monitoring and measured accuracy still need evidence. The December 3 archive check found no November file, which is needed to complete October outcomes. The shared weather query worked under the operator identity. The instructor was absent from this workspace's member list, so their app, table, and saved-run access remain unverified. [Course project rubric](https://georgehagstrom.github.io/DATA622Fall2026/assignments/project.html)
