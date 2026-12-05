@@ -148,6 +148,17 @@ def g_service_events(live_alerts: dict, exposed_stop_ids) -> pd.DataFrame:
                 "touches_greenpoint_stops": bool(exposed_stop_ids.intersection(stops)),
                 "header": translations[0].get("text"),
             })
+    if not rows:
+        return pd.DataFrame({
+            "alert_id": pd.Series(dtype="string"),
+            "alert_type": pd.Series(dtype="string"),
+            "start_utc": pd.Series(dtype="datetime64[ns, UTC]"),
+            "end_utc": pd.Series(dtype="datetime64[ns, UTC]"),
+            "g_stop_count": pd.Series(dtype="int64"),
+            "g_stop_ids": pd.Series(dtype="string"),
+            "touches_greenpoint_stops": pd.Series(dtype="bool"),
+            "header": pd.Series(dtype="string"),
+        })
     return pd.DataFrame(rows).sort_values("start_utc").reset_index(drop=True)
 
 
@@ -204,11 +215,13 @@ def infer_reduction_windows(g_ridership: pd.DataFrame) -> RidershipCheck:
     ridership_wide, ratio = ridership_ratios(g_ridership)
     holidays = set(pd.to_datetime(study.RIDERSHIP_HOLIDAYS).date)
     low = (
-        (ratio.max(axis=1) < study.RIDERSHIP_THRESHOLD)
+        (ratio.max(axis=1, skipna=False) < study.RIDERSHIP_THRESHOLD)
         & (ridership_wide.index.hour >= 6)
         & ~pd.Series(ridership_wide.index.date, index=ridership_wide.index).isin(holidays)
     )
-    runs = (low != low.shift()).cumsum()
+    # A new run starts when the flag changes or when the next timestamp is not exactly one hour later
+    hour_gap = low.index.to_series().diff().ne(pd.Timedelta(hours=1))
+    runs = (low.ne(low.shift()) | hour_gap).cumsum()
     raw_windows = [
         (group.index[0], group.index[-1] + pd.Timedelta(hours=1))
         for _, group in low.groupby(runs)
@@ -220,7 +233,9 @@ def infer_reduction_windows(g_ridership: pd.DataFrame) -> RidershipCheck:
             merged[-1] = (merged[-1][0], end)
         else:
             merged.append((start, end))
-    windows = pd.DataFrame(merged, columns=["start_local", "end_local"])
+    windows = pd.DataFrame(merged, columns=["start_local", "end_local"]).astype(
+        {"start_local": "datetime64[ns]", "end_local": "datetime64[ns]"}
+    )
     windows["hours"] = (windows["end_local"] - windows["start_local"]).dt.total_seconds() / 3600
     windows["median_ratio"] = [float(ratio.loc[s:e - pd.Timedelta(hours=1)].max(axis=1).median()) for s, e in merged]
     windows["in_status_window"] = (
@@ -354,7 +369,32 @@ def greenpoint_status_frame(station_status_hourly, greenpoint_stations) -> pd.Da
     return status
 
 
+def primary_weather_cell(lookup) -> str:
+    """The one Open-Meteo grid cell used for all stations: the cell serving the most Greenpoint stations (ties go to
+    the smallest cell id). The extended weather file is downloaded for this cell too."""
+    counts = lookup.groupby("weather_cell_id")["station_id"].nunique()
+    return str(counts.sort_index().idxmax())
+
+
+def single_cell_weather(weather, lookup) -> pd.DataFrame:
+    """Hourly weather of the primary grid cell, one row per hour."""
+    cell = weather[weather["weather_cell_id"].astype(str).eq(primary_weather_cell(lookup))]
+    if cell.empty:
+        raise ValueError("The station weather file has no rows for the primary weather cell.")
+    if cell["time"].duplicated().any():
+        raise ValueError("The primary weather cell has duplicate hours.")
+    return cell.sort_values("time").reset_index(drop=True)
+
+
 def combine_weather(greenpoint_weather, extended_weather) -> pd.DataFrame:
+    if "weather_cell_id" in greenpoint_weather and greenpoint_weather["weather_cell_id"].nunique() > 1:
+        raise ValueError("Select one weather cell with single_cell_weather before combining weather files.")
+    if "weather_cell_id" not in extended_weather:
+        raise ValueError("The extended weather file has no weather_cell_id; rerun 0-external-data-download.")
+    cells = {str(cell_id) for cell_id in greenpoint_weather["weather_cell_id"].dropna().unique()}
+    extended_cells = {str(cell_id) for cell_id in extended_weather["weather_cell_id"].dropna().unique()}
+    if len(cells) != 1 or extended_cells != cells:
+        raise ValueError(f"Weather cells differ: station file {sorted(cells)}, extended file {sorted(extended_cells)}.")
     return (
         pd.concat([greenpoint_weather[["time", "temperature_2m", "precipitation"]],
                    extended_weather[["time", "temperature_2m", "precipitation"]]])
@@ -374,6 +414,8 @@ def greenpoint_panel(station_exposure, greenpoint_trips, greenpoint_status, gree
     status_columns = greenpoint_status[["station_id", "hour", *STATUS_COLUMNS]].copy()
     status_columns["station_id"] = status_columns["station_id"].astype(str)
     weather_columns = greenpoint_weather[["time", "temperature_2m", "precipitation"]].rename(columns={"time": "hour"})
+    if weather_columns["hour"].duplicated().any():
+        raise ValueError("Weather has more than one row per hour; pass single_cell_weather(...) to the panel.")
 
     panel = (
         panel.merge(trip_columns, on=["station_id", "hour"], how="left", validate="one_to_one")
@@ -470,11 +512,12 @@ def extended_panel_base(trip_hourly, model_stations, weather_all, events, event_
     pe["exposed_station_2024"] = pe["short_name"].isin(
         exposed_for(events.loc[events["event_type"].str.startswith("2024"), "event_id"]))
 
-    # Placebo weekends: the same Friday 22:00 to Monday 04:00 window on weekends without a known closure
+    # Placebo weekends: the same whole hours as a closure window (Friday 22:00 to the Monday 04:00 hour, which ends
+    # at 05:00) on weekends without a known closure
     weekend_hours = (
         ((pe["day_of_week"] == 4) & (pe["hour_of_day"] >= 22))
         | pe["day_of_week"].isin([5, 6])
-        | ((pe["day_of_week"] == 0) & (pe["hour_of_day"] < 4))
+        | ((pe["day_of_week"] == 0) & (pe["hour_of_day"] < 5))
     )
     pe["placebo_weekend_hour"] = weekend_hours & ~pe["g_closure_hour"] & pe["period"].eq("2026")
 
