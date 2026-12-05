@@ -389,6 +389,12 @@ def single_cell_weather(weather, lookup) -> pd.DataFrame:
 def combine_weather(greenpoint_weather, extended_weather) -> pd.DataFrame:
     if "weather_cell_id" in greenpoint_weather and greenpoint_weather["weather_cell_id"].nunique() > 1:
         raise ValueError("Select one weather cell with single_cell_weather before combining weather files.")
+    if "weather_cell_id" not in extended_weather:
+        raise ValueError("The extended weather file has no weather_cell_id; rerun 0-external-data-download.")
+    cells = {str(cell_id) for cell_id in greenpoint_weather["weather_cell_id"].dropna().unique()}
+    extended_cells = {str(cell_id) for cell_id in extended_weather["weather_cell_id"].dropna().unique()}
+    if len(cells) != 1 or extended_cells != cells:
+        raise ValueError(f"Weather cells differ: station file {sorted(cells)}, extended file {sorted(extended_cells)}.")
     return (
         pd.concat([greenpoint_weather[["time", "temperature_2m", "precipitation"]],
                    extended_weather[["time", "temperature_2m", "precipitation"]]])
