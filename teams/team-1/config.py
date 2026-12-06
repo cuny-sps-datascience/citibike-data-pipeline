@@ -142,10 +142,18 @@ EVAL_MAX_ROWS = None if SCOPE == "mvp" else 1_500_000
 # Full scope: event-rate tiers used as strata in 06 (share of eligible stations per tier).
 FULL_TIERS = 3                           # tertiles: low / mid / high event rate
 
-# Weather:
-
+# ---------------------------------------------------------------------------
+# Weather forecasts (wf_01_collect_area_forecasts, hourly job).  Area-level Open-Meteo
+# forecasts on a WEATHER_GRID_DEG grid; each station maps to one area.  Kept in
+# workspace.default so forecast history already collected there stays usable.
+# ---------------------------------------------------------------------------
 WEATHER_FORECAST_TABLE = "workspace.default.weather_forecast_history"
 WEATHER_MAPPING_TABLE = "workspace.default.station_forecast_mapping"
+WEATHER_LOCATIONS_TABLE = "workspace.default.weather_forecast_locations"
+WEATHER_GRID_DEG = 0.02                  # ~2 km request grid (our grouping, not the weather model's grid)
+WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHER_API_MODEL = "gfs_seamless"
+WEATHER_FORECAST_HOURS = 24
 
 # ---------------------------------------------------------------------------
 # Models

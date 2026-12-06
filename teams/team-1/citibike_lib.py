@@ -833,3 +833,105 @@ def add_weather(bike_features: DataFrame, cfg=C) -> DataFrame:
         FROM weather_matches
         WHERE weather_match_rank = 1
     """)
+
+
+# ===========================================================================
+# Forecast weather features (Maxfield's area-level Open-Meteo forecasts)
+# ===========================================================================
+# Every value comes from ONE forecast snapshot per (area, t): the newest snapshot
+# retrieved at or before t (what we would actually have at prediction time), and
+# no older than WEATHER_MAX_FORECAST_AGE_H.  Open-Meteo's hourly precipitation at
+# valid time H is the total over the hour ending at H, so:
+#   hour containing t   (h0 .. h0+1)  -> valid_at = h0 + 1 h   -> wx_precip_now_mm
+#   the hour after that (h0+1 .. h0+2) -> valid_at = h0 + 2 h   -> wx_precip_next_mm
+# Temperature / wind are instantaneous: taken at the hour nearest the target time t + HORIZON_MIN.
+# Rows with no forecast (e.g. before collection began) keep NULL weather; never fill with zeros.
+WEATHER_FEATURES = [
+    "wx_temp_c", "wx_wind_kmh", "wx_gust_kmh",
+    "wx_precip_now_mm", "wx_precip_next_mm", "wx_rain_intensity_mm",
+    "wx_rain_now", "wx_rain_next", "wx_rain_starting", "wx_rain_stopping",
+    "wx_rain_x_tod_sin", "wx_rain_x_tod_cos", "wx_rain_x_peak",
+    "wx_forecast_age_min",
+]
+WEATHER_RAIN_MM = 0.1            # an hour with at least this much precipitation counts as rainy
+WEATHER_MAX_FORECAST_AGE_H = 6   # ignore snapshots older than this (collector outage -> NULL weather)
+WEATHER_MODEL = "gfs_seamless"
+
+
+def add_forecast_features(df: DataFrame, cfg=C, model: str = WEATHER_MODEL,
+                          max_age_h: int = WEATHER_MAX_FORECAST_AGE_H) -> DataFrame:
+    """Attach WEATHER_FEATURES to rows keyed on (station_id, prediction_time_utc).
+
+    Uses only forecasts with retrieved_at_utc <= prediction_time_utc (no look-ahead).
+    Needs columns station_id, prediction_time_utc, hour_local, is_weekend, tod_sin, tod_cos
+    (all produced by build_features_labels).  Returns every input row exactly once.
+    """
+    spark = df.sparkSession
+    t = "prediction_time_utc"
+    mapping = (spark.table(cfg.WEATHER_MAPPING_TABLE)
+                    .select(F.col("station_id").cast("string").alias("station_id"), "forecast_location_id")
+                    .dropDuplicates(["station_id"]))
+    fc = (spark.table(cfg.WEATHER_FORECAST_TABLE)
+               .where(F.col("model") == model)
+               .select("forecast_location_id",
+                       F.col("retrieved_at_utc").cast("timestamp").alias("wx_retrieved_at_utc"),
+                       F.col("valid_at_utc").cast("timestamp").alias("valid_at_utc"),
+                       F.col("temperature_2m").cast("double").alias("temp"),
+                       F.col("precipitation").cast("double").alias("precip"),
+                       F.col("wind_speed_10m").cast("double").alias("wind"),
+                       F.col("wind_gusts_10m").cast("double").alias("gust")))
+
+    # 1) which (area, t) pairs we need, and the newest snapshot retrieved at or before t
+    need = (df.select("station_id", t).distinct()
+              .join(F.broadcast(mapping), "station_id")
+              .select("forecast_location_id", t).distinct())
+    runs = fc.select("forecast_location_id", "wx_retrieved_at_utc").distinct()
+    snap = (need.join(runs, "forecast_location_id")
+                .where((F.col("wx_retrieved_at_utc") <= F.col(t))
+                       & (F.col("wx_retrieved_at_utc") > F.col(t) - F.expr(f"INTERVAL {max_age_h} HOURS")))
+                .groupBy("forecast_location_id", t)
+                .agg(F.max("wx_retrieved_at_utc").alias("wx_retrieved_at_utc")))
+
+    # 2) read the hours we need from that one snapshot
+    h0 = F.date_trunc("hour", F.col(t))
+    v_now = h0 + F.expr("INTERVAL 1 HOUR")
+    v_next = h0 + F.expr("INTERVAL 2 HOURS")
+    v_target = F.date_trunc("hour", F.col(t) + F.expr(f"INTERVAL {cfg.HORIZON_MIN + 30} MINUTES"))   # nearest hour to t+h
+    wx = (snap.join(fc, ["forecast_location_id", "wx_retrieved_at_utc"])
+              .groupBy("forecast_location_id", t, "wx_retrieved_at_utc")
+              .agg(F.max(F.when(F.col("valid_at_utc") == v_now, F.col("precip"))).alias("wx_precip_now_mm"),
+                   F.max(F.when(F.col("valid_at_utc") == v_next, F.col("precip"))).alias("wx_precip_next_mm"),
+                   F.max(F.when(F.col("valid_at_utc") == v_target, F.col("temp"))).alias("wx_temp_c"),
+                   F.max(F.when(F.col("valid_at_utc") == v_target, F.col("wind"))).alias("wx_wind_kmh"),
+                   F.max(F.when(F.col("valid_at_utc") == v_target, F.col("gust"))).alias("wx_gust_kmh")))
+
+    # 3) back onto every input row, then derived features
+    out = (df.join(F.broadcast(mapping), "station_id", "left")
+             .join(wx, ["forecast_location_id", t], "left")
+             .drop("forecast_location_id"))
+    rain_now = (F.col("wx_precip_now_mm") >= WEATHER_RAIN_MM).cast("int")
+    rain_next = (F.col("wx_precip_next_mm") >= WEATHER_RAIN_MM).cast("int")
+    peak = ((F.col("is_weekend") == 0)
+            & (F.col("hour_local").between(7, 9) | F.col("hour_local").between(16, 19))).cast("int")
+    return (out
+            .withColumn("wx_rain_now", rain_now)
+            .withColumn("wx_rain_next", rain_next)
+            .withColumn("wx_rain_starting", ((F.col("wx_rain_now") == 0) & (F.col("wx_rain_next") == 1)).cast("int"))
+            .withColumn("wx_rain_stopping", ((F.col("wx_rain_now") == 1) & (F.col("wx_rain_next") == 0)).cast("int"))
+            .withColumn("wx_rain_intensity_mm", F.greatest("wx_precip_now_mm", "wx_precip_next_mm"))
+            .withColumn("wx_rain_x_tod_sin", F.col("wx_rain_now") * F.col("tod_sin"))
+            .withColumn("wx_rain_x_tod_cos", F.col("wx_rain_now") * F.col("tod_cos"))
+            .withColumn("wx_rain_x_peak", F.col("wx_rain_now") * peak)
+            .withColumn("wx_forecast_age_min",
+                        (F.unix_timestamp(t) - F.unix_timestamp("wx_retrieved_at_utc")) / 60.0))
+
+
+def weather_coverage(df: DataFrame) -> dict:
+    """Share of rows with a forecast, and a hard leakage check (must be 0)."""
+    r = df.agg(F.count("*").alias("rows"),
+               F.count("wx_retrieved_at_utc").alias("rows_with_forecast"),
+               F.sum(F.when(F.col("wx_retrieved_at_utc") > F.col("prediction_time_utc"), 1).otherwise(0))
+                .alias("forecast_after_t")).first().asDict()
+    r["forecast_after_t"] = int(r["forecast_after_t"] or 0)
+    r["share_with_forecast"] = r["rows_with_forecast"] / r["rows"] if r["rows"] else float("nan")
+    return r
