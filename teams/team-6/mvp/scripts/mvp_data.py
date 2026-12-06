@@ -23,7 +23,8 @@ SPLITS_COMMON = {"train": ("2024-08-11", "2025-12-31"),
                  "test": ("2026-03-01", "2026-08-10")}
 
 HORIZONS = (1, 2, 3)          # target hour = origin + (h - 1)  — same convention as the 689-station panel
-FEATURES = ["station_id", "horizon", "t_hour", "t_dow", "t_month", "t_doy", "t_weekend", "t_holiday"]
+FEATURES = ["station_id", "horizon", "t_hour", "t_dow", "t_month", "t_doy", "t_weekend", "t_holiday",
+            "dist_subway_m"]
 WEATHER_FEATURES = ["forecast_temperature_f", "forecast_precipitation_in", "forecast_rain_in",
                     "forecast_snowfall_in", "forecast_wind_speed_mph"]
 TARGET = "departures"
@@ -70,6 +71,14 @@ def build_frame(h: pd.DataFrame | None = None, splits: dict = SPLITS, horizons=H
     df = pd.concat(rows, ignore_index=True).merge(lab, on=["station_id", "target_hour_utc"], how="inner")
     df = df[df[TARGET].notna()]
     df = calendar_features(df)
+    dist_path = MVP_ROOT / "data" / "station_subway_dist.parquet"
+    if dist_path.exists():
+        dist = pd.read_parquet(dist_path).astype({"station_id": str})
+        df = df.merge(dist, on="station_id", how="left")
+    else:
+        import warnings
+        warnings.warn("station_subway_dist.parquet not found. Run build_subway_distance.py first.")
+        df["dist_subway_m"] = float("nan")
     df["station_id"] = df.station_id.astype(str).astype("category")
     df["split"] = None
     for name, (lo, hi) in splits.items():
