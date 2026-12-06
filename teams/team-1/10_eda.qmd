@@ -1,0 +1,401 @@
+---
+title: "Citi Bike Availability: Exploratory Data Analysis"
+subtitle: "Which features at time t say whether a station will be empty or full at t + 15 minutes?"
+author: "Candace Grant · DATA 622 · Team 1"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-dpi: 150
+    df-print: paged
+execute:
+  warning: false
+  message: false
+jupyter: python3
+---
+
+## About the data
+
+**Source.** `features_labels_15m` from the Databricks pipeline (notebook `02_labels_features`), exported with
+`10a_export_eda_sample`. One row per station every 15 minutes. Features describe the station **at time t**, using only
+data at or before t.
+
+**The target is observed, not predicted.** `empty_label` and `full_label` record what the station actually showed
+**15 minutes after t** (1 = no bikes / no open docks). The model learns to predict them, but in this historical table they
+are facts, so standard feature-versus-target EDA applies.
+
+**Training rows only.** The export contains only the training period (before the validation week, minus a 60-minute
+embargo), so nothing learned here can influence the validation or test results.
+
+```{python}
+#| tags: [parameters]
+#| code-fold: false
+DATA_PATH = "eda_train_sample_full.parquet"   # file exported by 10a_export_eda_sample
+REDUNDANT_RHO = 0.90                          # |Spearman| at or above this = near-duplicate features
+MI_ROWS = 60_000                              # rows used for mutual information (slow on continuous features)
+SEED = 622
+```
+
+```{python}
+#| label: setup
+import warnings
+import numpy as np, pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
+from scipy.cluster.hierarchy import linkage, leaves_list, dendrogram
+from scipy.spatial.distance import squareform
+from sklearn.metrics import average_precision_score
+from sklearn.feature_selection import mutual_info_classif
+from IPython.display import Markdown
+
+df = pd.read_parquet(DATA_PATH)
+df["prediction_time_utc"] = pd.to_datetime(df["prediction_time_utc"])
+
+# Validated palette: empty = blue, full = orange; references gray, dashed.
+COL = {"empty": "#2a78d6", "full": "#eb6834", "ref": "#8a8985", "ink": "#0b0b0b",
+       "ink2": "#52514e", "grid": "#e4e3df", "bg": "#fcfcfb"}
+plt.rcParams.update({
+    "figure.facecolor": COL["bg"], "axes.facecolor": COL["bg"], "axes.edgecolor": COL["grid"],
+    "axes.labelcolor": COL["ink2"], "xtick.color": COL["ink2"], "ytick.color": COL["ink2"],
+    "axes.grid": True, "grid.color": COL["grid"], "grid.linewidth": 0.8, "axes.spines.top": False,
+    "axes.spines.right": False, "axes.titlesize": 10, "axes.titleweight": "bold", "axes.titlecolor": COL["ink"],
+    "legend.frameon": False, "lines.linewidth": 2, "font.size": 8.5})
+SEQ = LinearSegmentedColormap.from_list("seq", ["#f2f1ee", "#9cc3ef", "#2a78d6", "#123f75"])
+DIV = LinearSegmentedColormap.from_list("div", ["#2a78d6", "#f2f1ee", "#eb6834"])
+
+DESCRIPTIONS = {
+    "num_bikes_available": ("current state", "Bikes available now (classic + e-bike)"),
+    "num_ebikes_available": ("current state", "E-bikes available now"),
+    "num_docks_available": ("current state", "Open docks now"),
+    "num_bikes_disabled": ("current state", "Broken / disabled bikes in docks"),
+    "num_docks_disabled": ("current state", "Disabled docks"),
+    "capacity": ("station", "Total docks at the station"),
+    "fill_ratio": ("current state", "bikes / (bikes + open docks); 0 = empty, 1 = full"),
+    "is_empty_now": ("current state", "1 if no bikes now"),
+    "is_full_now": ("current state", "1 if no open docks now"),
+    "ebike_share": ("current state", "Share of available bikes that are e-bikes"),
+    "report_age_min": ("freshness", "Minutes since the station last reported"),
+    "d_bikes_15": ("momentum", "Change in bikes over the last 15 min"),
+    "d_docks_15": ("momentum", "Change in open docks over the last 15 min"),
+    "d_bikes_30": ("momentum", "Change in bikes over the last 30 min"),
+    "d_docks_30": ("momentum", "Change in open docks over the last 30 min"),
+    "d_bikes_60": ("momentum", "Change in bikes over the last 60 min"),
+    "d_docks_60": ("momentum", "Change in open docks over the last 60 min"),
+    "hour_local": ("time", "Hour of day, New York (0-23)"),
+    "dow_local": ("time", "Day of week, 1 = Sunday ... 7 = Saturday"),
+    "is_weekend": ("time", "1 on Saturday or Sunday"),
+    "tod_sin": ("time", "Time of day, cyclic encoding (sin)"),
+    "tod_cos": ("time", "Time of day, cyclic encoding (cos)"),
+    "dow_sin": ("time", "Day of week, cyclic encoding (sin)"),
+    "dow_cos": ("time", "Day of week, cyclic encoding (cos)"),
+}
+FEATURES = [c for c in DESCRIPTIONS if c in df.columns]
+TARGETS = {"empty": "empty_label", "full": "full_label"}
+
+Markdown(f"**Sample:** {len(df):,} rows, {df.station_id.nunique():,} stations, "
+         f"{df.prediction_time_utc.min():%b %d} to {df.prediction_time_utc.max():%b %d, %Y} "
+         f"(scope: {df['scope'].iloc[0]}; {df['sample_fraction'].iloc[0]:.0%} of "
+         f"{int(df['train_rows_total'].iloc[0]):,} training rows, sampled by whole station-days).")
+```
+
+## 1 · Data dictionary
+
+```{python}
+#| label: tbl-dictionary
+#| column: page
+#| tbl-cap: "Variables, meaning and summary statistics (training sample)."
+rows = []
+for c in FEATURES:
+    s = df[c].astype(float)
+    group, desc = DESCRIPTIONS[c]
+    rows.append({"feature": c, "group": group, "description": desc,
+                 "missing %": round(100 * s.isna().mean(), 2), "distinct": int(s.nunique()),
+                 "mean": s.mean(), "std": s.std(), "min": s.min(), "median": s.median(), "max": s.max()})
+for t, y in TARGETS.items():
+    rows.append({"feature": y, "group": "target", "description": f"1 if the station is {t} at t + 15 min (observed)",
+                 "missing %": 0.0, "distinct": 2, "mean": df[y].mean(), "std": df[y].std(),
+                 "min": 0, "median": df[y].median(), "max": 1})
+dictionary = pd.DataFrame(rows)
+dictionary.round(3).style.hide(axis="index").format(precision=3)
+```
+
+## 2 · The target
+
+```{python}
+#| label: target-rates
+rates = {t: df[y].mean() for t, y in TARGETS.items()}
+now = {t: df["is_empty_now" if t == "empty" else "is_full_now"].mean() for t in TARGETS}
+Markdown(f"At t + 15 min, stations are **empty {rates['empty']:.1%}** and **full {rates['full']:.1%}** of the time "
+         f"(at t: {now['empty']:.1%} and {now['full']:.1%}). Both are rare, which is why the project uses PR-AUC "
+         f"rather than accuracy: always predicting \"fine\" would already be {1 - rates['empty']:.0%} accurate for empty.")
+```
+
+```{python}
+#| label: fig-hour-weekday
+#| fig-cap: "Share of station-times empty (left) or full (right) at t + 15, by weekday and hour (New York time)."
+by_hd = df.groupby(["dow_local", "hour_local"])[list(TARGETS.values())].mean().reset_index()
+day_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+fig, axes = plt.subplots(1, 2, figsize=(12, 3.6))
+for ax, (t, y) in zip(axes, TARGETS.items()):
+    m = by_hd.pivot(index="dow_local", columns="hour_local", values=y).reindex(index=range(1, 8), columns=range(24))
+    im = ax.imshow(m.values * 100, aspect="auto", cmap=SEQ)
+    ax.set_yticks(range(7), day_names); ax.set_xticks(range(0, 24, 3)); ax.grid(False)
+    ax.set_xlabel("Hour of day (New York)"); ax.set_title(f"% {t} at t+15")
+    fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02, label="%")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: fig-concentration
+#| fig-cap: "Stations ranked by how often they are empty or full. A steep curve means a few stations account for most events."
+by_station = df.groupby("station_id").agg(empty_rate=("empty_label", "mean"), full_rate=("full_label", "mean"),
+                                          stratum=("selection_stratum", "first")).reset_index()
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.4))
+for ax, t in zip(axes, TARGETS):
+    v = np.sort(by_station[f"{t}_rate"].to_numpy())[::-1] * 100
+    ax.plot(np.arange(1, len(v) + 1) / len(v) * 100, v, color=COL[t])
+    top = by_station[f"{t}_rate"].nlargest(max(1, len(v) // 10)).sum() / max(by_station[f"{t}_rate"].sum(), 1e-12)
+    ax.set_xlabel("Stations, ranked (% of stations)"); ax.set_ylabel(f"% of time {t}")
+    ax.set_title(f"{t.title()}: top 10% of stations hold {top:.0%} of events")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: tbl-stratum
+#| tbl-cap: "Event rates by station group (event-rate tier for the full network; high-event vs random for the MVP)."
+by_station.groupby("stratum")[["empty_rate", "full_rate"]].agg(["count", "mean", "median"]).round(4)
+```
+
+## 3 · How each feature relates to the target
+
+Each panel shows the share of rows empty (blue) or full (orange) at t + 15 across the feature's range: deciles for
+continuous features, actual values for discrete ones. Dotted lines are the overall rates. **A flat line means little
+signal on its own; a steep or U-shaped line means strong signal.** The sin/cos encodings are summarised by `hour_local`
+and `dow_local`.
+
+```{python}
+#| label: fig-feature-vs-target
+#| column: page
+#| fig-cap: "Empty / full rate at t + 15 across each feature's range."
+#| fig-height: 13
+def rate_curve(d, col, max_levels=24):
+    x = d[col]
+    key = x if x.nunique() <= max_levels else pd.qcut(x.rank(method="first"), 10, labels=False)
+    g = d.assign(_k=key).dropna(subset=["_k"]).groupby("_k")
+    out = g.agg(x_mid=(col, "median"), rows=(col, "size"),
+                empty_rate=("empty_label", "mean"), full_rate=("full_label", "mean")).reset_index(drop=True)
+    out["feature"] = col
+    return out
+
+PLOT_FEATURES = [c for c in FEATURES if c not in ("tod_sin", "tod_cos", "dow_sin", "dow_cos")]
+curves = pd.concat([rate_curve(df, c) for c in PLOT_FEATURES], ignore_index=True)
+ncol = 4; nrow = int(np.ceil(len(PLOT_FEATURES) / ncol))
+fig, axes = plt.subplots(nrow, ncol, figsize=(13, 2.6 * nrow), squeeze=False)
+for ax, c in zip(axes.flat, PLOT_FEATURES):
+    d = curves[curves.feature == c]
+    for t in TARGETS:
+        ax.plot(d.x_mid, d[f"{t}_rate"] * 100, marker="o", ms=3, color=COL[t], label=t.title())
+        ax.axhline(rates[t] * 100, color=COL[t], lw=1, ls=":", alpha=0.6)
+    ax.set_title(c); ax.set_ylabel("% at t+15")
+for ax in list(axes.flat)[len(PLOT_FEATURES):]:
+    ax.set_visible(False)
+axes.flat[0].legend(loc="upper right")
+fig.tight_layout(); plt.show()
+```
+
+::: {.callout-note}
+## Findings
+*Write 3–4 sentences: which features have the steepest curves, which are flat, and anything surprising.*
+:::
+
+## 4 · Which features predict the target on their own?
+
+* **PR-AUC lift**: PR-AUC of the feature used alone as a score, divided by the event rate. 1 = no skill.
+  The direction is chosen per feature (for example, fewer bikes means more likely empty).
+* **Mutual information**: how much knowing the feature reduces uncertainty about the label, for any shape of relationship.
+* Shown for **all rows** and for **onset rows** (not empty / full now). Onsets are the events persistence always misses,
+  so they show where a model can add value.
+
+```{python}
+#| label: univariate
+Xf = df[FEATURES].astype(float)
+Xf = Xf.fillna(Xf.median())
+discrete = np.array([df[c].nunique() <= 24 for c in FEATURES])
+mi_idx = np.random.default_rng(SEED).choice(len(df), size=min(MI_ROWS, len(df)), replace=False)
+
+def univariate(mask, y, subset, target):
+    yy, XX = y[mask], Xf[mask]
+    rate = yy.mean(); out = []
+    for c in FEATURES:
+        x = XX[c].to_numpy()
+        if yy.sum() == 0 or np.nanstd(x) == 0:
+            ap, sign = np.nan, 0
+        else:
+            a, b = average_precision_score(yy, x), average_precision_score(yy, -x)
+            ap, sign = (a, 1) if a >= b else (b, -1)
+        out.append({"target": target, "subset": subset, "feature": c, "event_rate": rate, "pr_auc": ap,
+                    "pr_auc_lift": ap / rate if rate else np.nan, "direction": "+" if sign > 0 else "-"})
+    res = pd.DataFrame(out)
+    idx = np.intersect1d(np.flatnonzero(mask), mi_idx)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res["mutual_info"] = (mutual_info_classif(Xf.iloc[idx], y[idx], discrete_features=discrete, random_state=SEED)
+                              if len(idx) and y[idx].sum() > 0 else np.nan)
+    return res
+
+uni = []
+for t, ycol in TARGETS.items():
+    y = df[ycol].to_numpy()
+    now_flag = df["is_empty_now" if t == "empty" else "is_full_now"].to_numpy()
+    uni += [univariate(np.ones(len(df), bool), y, "all", t), univariate(now_flag == 0, y, "onset", t)]
+uni = pd.concat(uni, ignore_index=True)
+```
+
+```{python}
+#| label: fig-univariate
+#| column: page
+#| fig-cap: "Each feature used alone: PR-AUC divided by the event rate (dashed line = no skill)."
+#| fig-height: 5.5
+order = uni.groupby("feature")["pr_auc_lift"].mean().fillna(0).sort_values().index.tolist()
+fig, axes = plt.subplots(1, 4, figsize=(15, 5.4), sharey=True)
+for ax, (t, sub) in zip(axes, [(t, s) for t in TARGETS for s in ("all", "onset")]):
+    d = uni[(uni.target == t) & (uni.subset == sub)].set_index("feature").reindex(order)
+    ax.barh(range(len(order)), d.pr_auc_lift, color=COL[t], height=0.65)
+    ax.axvline(1, color=COL["ref"], ls="--", lw=1.2)
+    ax.set_yticks(range(len(order)), order)
+    ax.set_title(f"{t.title()} · {'all rows' if sub == 'all' else 'onset (not ' + t + ' now)'}")
+    ax.set_xlabel("PR-AUC ÷ event rate")
+fig.tight_layout(); plt.show()
+```
+
+## 5 · Correlation and redundancy
+
+Spearman (rank) correlation, so monotonic but non-linear relationships count and outliers matter less. Features are
+ordered by hierarchical clustering on 1 − |ρ|, so blocks of near-duplicates sit together.
+
+```{python}
+#| label: fig-correlation
+#| fig-cap: "Feature correlation (Spearman, clustered). Cells with |ρ| ≥ 0.5 are labelled."
+#| fig-height: 8.5
+corr_feats = [c for c in FEATURES if Xf[c].std() > 0]
+rho = Xf[corr_feats].corr(method="spearman")
+dist = np.clip(1 - rho.abs().to_numpy(), 0, None); np.fill_diagonal(dist, 0)
+Z = linkage(squareform(dist, checks=False), method="average")
+ordered = [corr_feats[i] for i in leaves_list(Z)]
+rho_o = rho.loc[ordered, ordered]
+fig, ax = plt.subplots(figsize=(10, 8.5))
+im = ax.imshow(rho_o.values, cmap=DIV, vmin=-1, vmax=1)
+ax.set_xticks(range(len(ordered)), ordered, rotation=90); ax.set_yticks(range(len(ordered)), ordered); ax.grid(False)
+for i in range(len(ordered)):
+    for j in range(len(ordered)):
+        v = rho_o.values[i, j]
+        if i != j and abs(v) >= 0.5:
+            ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=6.5, color=COL["ink"])
+fig.colorbar(im, ax=ax, fraction=0.035, pad=0.02, label="Spearman ρ")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: fig-dendrogram
+#| fig-cap: "Feature clusters. Branches joined below the dashed line are near-duplicates (|ρ| ≥ 0.90)."
+fig, ax = plt.subplots(figsize=(10, 3.6))
+dendrogram(Z, labels=corr_feats, ax=ax, leaf_rotation=90, color_threshold=1 - REDUNDANT_RHO,
+           above_threshold_color=COL["ref"])
+ax.axhline(1 - REDUNDANT_RHO, color=COL["full"], ls="--", lw=1.2)
+ax.set_ylabel("1 − |ρ|")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: tbl-pairs
+#| tbl-cap: "Feature pairs with |ρ| ≥ 0.90 (near-duplicates)."
+pairs = pd.DataFrame([{"feature_a": a, "feature_b": b, "spearman": rho.loc[a, b]}
+                      for i, a in enumerate(corr_feats) for b in corr_feats[i + 1:]])
+pairs["abs"] = pairs.spearman.abs()
+pairs[pairs["abs"] >= REDUNDANT_RHO].sort_values("abs", ascending=False).drop(columns="abs").round(3)
+```
+
+## 6 · What comes before a station runs empty or full?
+
+Among rows where the station is **not** empty (or full) now, the histograms compare rows that become empty (full)
+within 15 minutes with rows that do not.
+
+```{python}
+#| label: fig-onset
+#| fig-cap: "Distributions just before an onset (colour) versus no onset (gray), among stations not empty/full now."
+ONSET_FEATURES = {"empty": ["num_bikes_available", "fill_ratio", "d_bikes_15", "d_bikes_60"],
+                  "full": ["num_docks_available", "fill_ratio", "d_docks_15", "d_docks_60"]}
+fig, axes = plt.subplots(2, 4, figsize=(14, 5.6))
+onset_rows = []
+for r, t in enumerate(TARGETS):
+    sub = df[df["is_empty_now" if t == "empty" else "is_full_now"] == 0]
+    for ax, c in zip(axes[r], ONSET_FEATURES[t]):
+        a, b = sub.loc[sub[TARGETS[t]] == 1, c].dropna(), sub.loc[sub[TARGETS[t]] == 0, c].dropna()
+        lo, hi = np.nanpercentile(sub[c], [1, 99])
+        bins = np.linspace(lo, hi, 40) if hi > lo else 10
+        ax.hist(b, bins=bins, density=True, color=COL["ref"], alpha=0.45, label=f"stays not {t}")
+        ax.hist(a, bins=bins, density=True, histtype="step", lw=2, color=COL[t], label=f"becomes {t}")
+        ax.set_title(f"{t.title()} onset · {c}"); ax.set_yticks([])
+        onset_rows.append({"target": t, "feature": c, "median before onset": a.median(),
+                           "median, no onset": b.median(), "onsets": len(a)})
+    axes[r, 0].legend(loc="upper right")
+fig.tight_layout(); plt.show()
+pd.DataFrame(onset_rows).round(3)
+```
+
+::: {.callout-note}
+## Findings
+*Write 2–3 sentences: how many bikes (docks) are typically left just before an onset, and whether recent momentum differs.*
+:::
+
+## 7 · Feature-selection candidates
+
+This table combines §4 and §5. The labels are **suggestions, not decisions**: correlated features can still both help a
+tree model, and a feature that is weak on its own can matter in combination. Each suggestion is tested in
+`11_model_comparison` by retraining without the feature and comparing validation PR-AUC and Brier score with a paired
+bootstrap.
+
+**Rules:** *drop candidate* = near-duplicate (|ρ| ≥ 0.90) of a feature with higher onset lift; *weak alone* = lift below 1.1
+for both targets on all rows and on onset rows; otherwise *keep*.
+
+```{python}
+#| label: tbl-selection
+#| column: page
+#| tbl-cap: "Feature-selection candidates."
+piv = lambda sub, val, pre: (uni[uni.subset == sub].pivot(index="feature", columns="target", values=val)
+                             .rename(columns=lambda t: f"{pre}_{t}"))
+summary = piv("all", "pr_auc_lift", "all_lift").join(piv("onset", "pr_auc_lift", "onset_lift")).join(piv("all", "mutual_info", "mi"))
+summary["onset_lift_max"] = summary[["onset_lift_empty", "onset_lift_full"]].max(axis=1)
+summary["lift_max"] = summary[["all_lift_empty", "all_lift_full", "onset_lift_empty", "onset_lift_full"]].max(axis=1)
+partner, partner_rho, suggestion = {}, {}, {}
+for f in summary.index:
+    if f not in rho.index:
+        partner[f], partner_rho[f], suggestion[f] = None, np.nan, "constant: drop"
+        continue
+    r = rho.loc[f].drop(f).abs(); p = r.idxmax()
+    partner[f], partner_rho[f] = p, float(rho.loc[f, p])
+    if r.max() >= REDUNDANT_RHO and summary.loc[p, "onset_lift_max"] > summary.loc[f, "onset_lift_max"]:
+        suggestion[f] = f"drop candidate (repeats {p})"
+    elif summary.loc[f, "lift_max"] < 1.1:
+        suggestion[f] = "weak alone: test removal"
+    else:
+        suggestion[f] = "keep"
+summary["most correlated with"] = pd.Series(partner)
+summary["ρ"] = pd.Series(partner_rho)
+summary["suggestion"] = pd.Series(suggestion)
+summary.insert(0, "group", [DESCRIPTIONS[f][0] for f in summary.index])
+summary = summary.sort_values("onset_lift_max", ascending=False).reset_index().rename(columns={"index": "feature"})
+lead = ["feature", "group", "suggestion", "most correlated with", "ρ", "onset_lift_empty", "onset_lift_full"]
+summary = summary[lead + [c for c in summary.columns if c not in lead]]
+summary.columns.name = None
+summary.style.hide(axis="index").format(precision=3, na_rep="–")
+```
+
+::: {.callout-important}
+## Takeaways for modelling
+*Summarise: the strongest signals, the redundant groups, and which removals to test in `11_model_comparison`.*
+:::
