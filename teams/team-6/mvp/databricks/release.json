@@ -1,0 +1,17 @@
+{
+  "release_id": "team6-station-demand-20261203",
+  "model_version": "20261203T123817094397Z-lightgbm",
+  "model_dir": "/Volumes/workspace/citibike_3h/exports/team6_next_hour/expansion-sept-20261203/models/20261203T123817094397Z/lightgbm",
+  "expected_station_count": 31,
+  "predictions_table": "workspace.citibike_3h.team6_station_hourly_forecasts",
+  "artifact_root": "/Volumes/workspace/citibike_3h/exports/team6_next_hour/production-20261203",
+  "station_geometry_path": "/Volumes/workspace/citibike_3h/inputs/team6_next_hour/expansion-april-october-20261203/station_map.parquet",
+  "bundle_sha256": {
+    "both.txt": "95fc3a49079b4e2436e5e3ab69423311de166d014f3189489ac5a21557085837",
+    "calendar.txt": "6a8365b2665b0eacfe78c0ecfa14584d7245d25fd3634b2f49dba39789972ea1",
+    "demand_curves.parquet": "028865e3f57818cc0ea18860164f56a9cd4314db0568257951b5409a9009f138",
+    "manifest.json": "98a55e743b61771c97d3d2ec1b4adb323711adc3743979b73bb10096509e4789",
+    "stations.parquet": "1a4203c1570a5f97f0dfc540f8cd8d2e94c2b6d0c947189c700ed00ed04fdf14",
+    "weather.txt": "43f56c23825acf3c79230fddb9441380efedd62089b3298537f664ccc9cea6ee"
+  }
+}
