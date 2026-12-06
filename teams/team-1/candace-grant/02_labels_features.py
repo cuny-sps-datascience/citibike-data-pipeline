@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # 02 · Station selection, labels, and features
 # MAGIC Builds `features_labels_15m`, one row per `(station_id, prediction_time_utc)` on a 15-minute UTC grid.
@@ -43,25 +47,53 @@ display(spark.table(C.T["station_quality"]).orderBy(F.desc("coverage")).limit(20
 
 # COMMAND ----------
 
-live_ids = None
-if spark.catalog.tableExists(C.T["live_status"]):
-    live_ids = spark.table(C.T["live_status"]).select("station_id").distinct()
-    overlap = spark.table(C.T["station_quality"]).join(live_ids, "station_id").count()
-    print(f"historical stations also in live feed: {overlap}")
-    if overlap == 0:
-        raise ValueError("No station_id overlap between historical silver data and the live feed. "
-                         "The two sources use different ID schemes; map them (e.g. via short_name/legacy_id) before continuing.")
-else:
-    print("WARNING: live_station_status not found yet; selecting without the live-feed filter. Re-run once the collector has data.")
+import importlib
+import config as C
+import citibike_lib as L
+from pyspark.sql import functions as F
 
-stations = L.select_stations(spark.table(C.T["station_quality"]), live_ids, C)
-stations.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(C.T["mvp_stations"])
-n = spark.table(C.T["mvp_stations"]).count()
+importlib.reload(C)
+importlib.reload(L)
+L.init_spark(spark)
+
+live_ids = (
+    spark.table("workspace.default.live_station_status")
+    .select("station_id")
+    .distinct()
+)
+
+print("Requested stations:", C.N_STATIONS)
+
+stations = L.select_stations(
+    spark.table(C.T["station_quality"]),
+    live_ids,
+    C
+)
+
+# Check before replacing the saved station list.
+n = stations.count()
+
+if n != C.N_STATIONS:
+    raise ValueError(
+        f"Expected {C.N_STATIONS} stations, but selected {n}. "
+        "The saved station list has not been changed."
+    )
+
+stations.write.mode("overwrite").option(
+    "overwriteSchema", "true"
+).saveAsTable(C.T["mvp_stations"])
+
 print("MVP stations:", n)
-if n < 50:
-    raise ValueError(f"Only {n} stations met coverage >= {C.MIN_COVERAGE}. Lower MIN_COVERAGE in config.py and record why in ASSUMPTIONS.md.")
-display(spark.table(C.T["mvp_stations"]).groupBy("selection_stratum").agg(
-    F.count("*").alias("stations"), F.avg("empty_rate").alias("empty_rate"), F.avg("full_rate").alias("full_rate")))
+
+display(
+    spark.table(C.T["mvp_stations"])
+    .groupBy("selection_stratum")
+    .agg(
+        F.count("*").alias("stations"),
+        F.avg("empty_rate").alias("empty_rate"),
+        F.avg("full_rate").alias("full_rate")
+    )
+)
 
 # COMMAND ----------
 

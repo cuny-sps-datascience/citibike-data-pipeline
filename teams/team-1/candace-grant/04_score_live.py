@@ -37,20 +37,92 @@ if any(m[0] is None for m in models.values()):
 
 # COMMAND ----------
 
-# Only the window needed for the longest lag + tolerance, for MVP stations.
-lookback_min = max(C.LAG_STEPS) * C.GRID_MIN + C.ASOF_TOLERANCE_MIN + C.GRID_MIN
-mvp = spark.table(C.T["mvp_stations"]).select("station_id")
-live = (spark.table(C.T["live_status"])
-        .where(F.col("snapshot_ts") >= F.expr(f"current_timestamp() - INTERVAL {lookback_min + 30} MINUTES"))
-        .join(mvp, "station_id"))
-info = spark.table(C.T["live_info"])
+from pyspark.sql.window import Window
 
+lookback_min = (
+    max(C.LAG_STEPS) * C.GRID_MIN
+    + C.ASOF_TOLERANCE_MIN
+    + C.GRID_MIN
+)
+
+mvp = spark.table(C.T["mvp_stations"]).select("station_id")
+
+live = (
+    spark.table("workspace.default.live_station_status")
+    .where(
+        F.col("fetched_at")
+        >= F.expr(
+            f"current_timestamp() - INTERVAL {lookback_min + 30} MINUTES"
+        )
+    )
+    .join(mvp, on="station_id")
+    .withColumnRenamed("fetched_at", "snapshot_ts")
+    .withColumnRenamed("station_reported_at", "last_reported")
+)
+
+for column in ["is_installed", "is_renting", "is_returning"]:
+    live = live.withColumn(column, F.col(column).cast("int"))
+
+latest_info = Window.partitionBy("station_id").orderBy(
+    F.col("fetched_at").desc()
+)
+
+info = (
+    spark.table("workspace.default.live_station_info")
+    .withColumn("row_number", F.row_number().over(latest_info))
+    .where(F.col("row_number") == 1)
+    .select("station_id", "name", "capacity", "lat", "lon")
+)
+
+print("Recent bike rows:", live.count())
+print(
+    "Selected stations with recent data:",
+    live.select("station_id").distinct().count()
+)
+
+# COMMAND ----------
+
+feats = L.build_features_labels(
+    live, info, C, with_labels=False
+)
+
+latest_t = feats.agg(
+    F.max("prediction_time_utc")
+).first()[0]
+
+latest_features = feats.where(
+    (F.col("prediction_time_utc") == F.lit(latest_t))
+    & (F.col("eligible") == 1)
+)
+
+latest_features = L.add_weather(latest_features)
+
+print("Prediction time:", latest_t)
+
+display(
+    latest_features.agg(
+        F.count("*").alias("eligible_station_rows"),
+        F.count("weather_retrieved_at_utc").alias("rows_with_forecast")
+    )
+)
+
+# COMMAND ----------
+
+# Only the window needed for the longest lag + tolerance, for MVP stations.
 feats = L.build_features_labels(live, info, C, with_labels=False)
 latest_t = feats.agg(F.max("prediction_time_utc")).first()[0]
 if latest_t is None:
     dbutils.notebook.exit("No recent live snapshots for MVP stations; nothing to score.")
 
-pdf = feats.where((F.col("prediction_time_utc") == F.lit(latest_t)) & (F.col("eligible") == 1)).toPandas()
+latest_features = feats.where(
+    (F.col("prediction_time_utc") == F.lit(latest_t))
+    & (F.col("eligible") == 1)
+)
+
+latest_features = L.add_weather(latest_features)
+
+pdf = latest_features.toPandas()
+
 if pdf.empty:
     # Fail loudly: a silent skip here hides a broken pipeline (e.g. collector cadence too slow
     # for ASOF_TOLERANCE_MIN). The job's failure email will fire.
