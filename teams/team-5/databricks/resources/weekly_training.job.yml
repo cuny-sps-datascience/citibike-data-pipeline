@@ -1,0 +1,33 @@
+resources:
+  jobs:
+    weekly_training:
+      name: citibike-team5-weekly-training
+      description: Refits the day-ahead and nowcast models (M3 and the M0 fallback) on all history.
+      tags:
+        project: citibike-team5-weather
+      performance_target: STANDARD
+      max_concurrent_runs: 1
+      timeout_seconds: 14400
+      schedule:
+        quartz_cron_expression: "0 0 4 ? * MON"
+        timezone_id: America/New_York
+        pause_status: ${var.schedule_status}
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+            dependencies:
+              - lightgbm==4.7.0
+      tasks:
+        - task_key: train_dayahead
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "NUM_THREADS=${var.num_threads}",
+                         "--", "src/02_train.py", "full", "--product", "dayahead"]
+        - task_key: train_nowcast
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "NUM_THREADS=${var.num_threads}",
+                         "--", "src/02_train.py", "full", "--product", "nowcast"]

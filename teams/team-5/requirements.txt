@@ -1,0 +1,11 @@
+# Tested with Python 3.14.
+# src/
+numpy>=2.5.5
+pandas>=3.1.1
+pyarrow>=26.0.1
+lightgbm>=4.7.0
+# data_pipeline/ (GRIB decoding and station lookup)
+scipy>=1.18.1
+xarray>=2026.9.0
+cfgrib>=0.9.15.1
+eccodes>=2.50.1
