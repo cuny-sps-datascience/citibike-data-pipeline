@@ -1,56 +1,54 @@
-# Citi Bike Team 3: station shortage ranking pilot
+# Citi Bike Team 3: station shortage ranking, live six-method feed
 
-CUNY DATA 622, Team 3. Final package, November 17, 2026.
+CUNY DATA 622, Team 3. Final package, December 2026.
 
-For a fixed cohort of 100 Citi Bike stations, this project predicts which stations will have zero bikes, and which will have zero open docks, about 60 minutes ahead. An approved histogram gradient boosting model (scikit-learn's `HistGradientBoostingClassifier`) gives each station a Risk Score, and the pilot ranks stations by it. A scheduled Databricks job runs it live twice a day and publishes its predictions and the real outcomes to the team's area in S3 (Amazon Simple Storage Service) for the dashboard.
+For a fixed cohort of 100 Citi Bike stations, this project predicts which stations will have zero bikes, and which will have zero open docks, about 60 minutes ahead. The approved model is histogram gradient boosting (scikit-learn's `HistGradientBoostingClassifier`). Since December 4, 2026, a Databricks job runs every 15 minutes and scores the stations with six methods side by side. It records what actually happened an hour later, logs each method's daily results to MLflow, and publishes files to the team's area in S3 (Amazon Simple Storage Service) for the dashboard.
 
-The folders follow the order the work was done, from raw feed data to the live pilot. Read them top to bottom. **To rerun the whole project, follow [`RUNBOOK.md`](RUNBOOK.md).** It covers what you need, the exact import names, the run order, the expected check values, and the `setup/` helpers.
+The folders follow the order the work was done, from the development steps to the live feed. **To rerun the project, follow [`RUNBOOK.md`](RUNBOOK.md).**
 
 ## Terms
-These terms match the v06 reports and the v06.1 presentation.
-- **Poll:** one fetch of the public Citi Bike station feed. The pilot polls every 5 minutes.
-- **Risk Score:** the model's predicted probability of a shortage about 60 minutes later. The pilot ranks stations by Risk Score, and the five highest per outcome become alerts. **Mean Risk Score** is the average of those probabilities.
-- **True positive:** a flagged station observation with a confirmed shortage at the target time.
-- **Recall:** true positives ÷ all confirmed shortages among eligible stations. **Precision:** true positives ÷ flagged observations with known outcomes.
-- **Methods:** histogram gradient boosting (the approved model), logistic regression (the earlier model), and the low-count rule (the stations with the fewest bikes or open docks available right now).
-- **Example (November 13, 3:30 p.m. poll):** Echo Pl & Grand Concourse had a 30.21% Risk Score, was flagged, and was confirmed empty at 4:30. That made it one true positive. Across the whole bike list, two of the three actual shortages were flagged (66.7% Recall), and two of the five selections were confirmed (40% Precision).
+- **Interval:** one 15-minute decision time. The live job reads the public Citi Bike station feed once per interval. (The development steps used 5-minute **polls**.)
+- **Risk Score:** the model's predicted probability of a shortage about 60 minutes later. Each method ranks the eligible stations, and the five highest per outcome become its alerts.
+- **True positive (shortage caught):** an alert whose station had a confirmed shortage at the target time.
+- **Recall:** true positives ÷ all confirmed shortages among eligible stations. **Precision:** true positives ÷ alerts with known outcomes. Alerts with unknown outcomes are reported in their own column and never counted as hits or misses.
+- **Methods:** the low-count rule (the stations with the fewest bikes or open docks right now), logistic regression (the submitted MVP model), histogram gradient boosting (the approved model), a birth–death queue model, and boosting with July trip profiles or with nearby-station readings.
 
-Field names in the code and saved files keep their original names, so saved results and the dashboard still load. For example, `caught` holds true positives, `probability` holds the Risk Score, and `acs_candidate` is the histogram gradient boosting method key.
-
-Every notebook and module has comments added for reading. The comments sit on their own lines, and the code is unchanged; this was checked by comparing each file's Python syntax tree with the original. One exception: step 03's cells 2, 3 and 4 have no added comments, because step 04 checks the exact text of those cells before it runs them. A note at the top of step 03 explains what those cells do.
+Field names in the code and saved files keep their original names, so saved results and the dashboard still load. For example, in steps 02–05 `caught` holds true positives and `acs_candidate` is the histogram gradient boosting method key.
 
 ## The steps at a glance
-| Step | Folder | What it does | Output used by the next step |
+| Step | Folder | What it does | Output used next |
 |---|---|---|---|
-| 01 | `step_01_upstream_pipeline/` | Shared class pipeline: raw feed files to bronze, silver and gold tables | Station status and station info data |
+| 01 | `step_01_setup/` | Helpers for rerunning steps 02–05: copy a new run folder to the fixed name later steps read, and compare model files with the freeze record | Fixed folder names; fingerprint check before step 04b |
 | 02 | `step_02_model_comparison/` | Compares model types and tests trip and weather features | Choice of histogram gradient boosting on stations with a positive count |
 | 03 | `step_03_acs_controls_audit/` | Adds ACS (American Community Survey) measures, runs controls and a neighborhood audit, trains the histogram gradient boosting model | The approved bike and dock models |
-| 04 | `step_04_validation_replay/` | Replays the validation week poll by poll through the pilot scorer | Proof that live scoring equals batch scoring |
+| 04 | `step_04_validation_replay/` | Replays the validation week poll by poll through the scorer | Proof that live scoring equals batch scoring |
 | 04b | `step_04b_test_week_scoring/` | One-time scoring of the reserved test week (October 5 to 11) under the freeze record | The test-week result |
 | 05 | `step_05_development_sensitivity/` | Development checks (M1): five methods, one setting at a time, learning curve | Development results for the write-up |
-| 06 | `step_06_pilot/` | The live pilot job and the code it runs | Predictions and outcomes in S3 |
-| | `setup/` | Helpers for a rerun: copy a new run folder to the fixed name later steps read, compare model files with the freeze record, rebuild the station-to-group file for the pilot notebook builder | |
-| | `docs/` | Freeze record, test-week result, ACS results, operations note, dashboard guide, equity wording, changes from the proposal | |
+| 06 | `step_06_live_feed/` | The live six-method feed: the 15-minute task, table setup, job staging, model selection and tests | Live predictions, outcomes and daily MLflow results |
+| 07 | `step_07_final_results/` | Read-only final notebooks: links, feed status, registered models, development and live results with the selection rules applied; setup notebooks that register the models and build the dashboard | The final results and the dashboard |
+| | `docs/` | Freeze record, test-week result, ACS results, equity wording, changes from the proposal, and the notes for the November pilot | |
 
-The model was approved and frozen after step 04 (see the freeze record), then scored once on the test week (October 5 to 11, 2026). Steps 05 and 06 do not change it.
+The model was approved and frozen after step 04 (see the freeze record), then scored once on the test week (October 5 to 11, 2026). Step 05 and the live feed do not change it. The station data all steps read comes from the shared class pipeline (see "Before you start").
 
-## Step 01: upstream pipeline (shared class code)
-These notebooks belong to the shared class pipeline. The runnable originals are at the repository root. The files here are Team 3 reading copies with step comments added. On November 17, 2026 their code was checked against the root notebooks on `main`, and all 7 match. (The root notebooks have not changed since October 10.)
+**Earlier code, kept in git history.** The November twice-daily pilot, the reading copies of the class notebooks and the pilot's station-group helper are in this branch's history at commit `a869455`. The live feed in step 06 replaced the pilot, whose schedule was paused on December 4, 2026.
 
-| Order | File here | Original at the repository root | What it builds |
-|---|---|---|---|
-| 01a | not copied | [`0-citibike_station_info_downloader`](../../0-citibike_station_info_downloader.ipynb), [`0-citibike_station_status_downloader`](../../0-citibike_station_status_downloader.ipynb) | Raw feed archive |
-| 01b | `1-citibike-station-info-json-processor.py` | [`1-citibike-station-info-json-processor`](../../1-citibike-station-info-json-processor.ipynb) | Bronze station info table |
-| 01c | `1-citibike_json_status_processor.py` | [`1-citibike_json_status_processor`](../../1-citibike_json_status_processor.ipynb) | Bronze station status table |
-| 01d | `2-citibike-station-info-silver.py` | [`2-citibike-station-info-silver`](../../2-citibike-station-info-silver.ipynb) | Silver station info table |
-| 01e | `2-citibike-station-status-silver.py` | [`2-citibike-station-status-silver`](../../2-citibike-station-status-silver.ipynb) | Silver station status table |
-| 01f | `shared-station-feature-pipeline.py` | [`shared-station-feature-pipeline`](../../shared-station-feature-pipeline.ipynb) | Shared feature functions |
-| 01f | `3-citibike-stockout-prediction-gold.py` | [`3-citibike-stockout-prediction-gold`](../../3-citibike-stockout-prediction-gold.ipynb) | Gold feature and target tables |
-| config | `pipeline_config.py` | [`pipeline_config.py`](../../pipeline_config.py) | Schemas and folder paths for each run mode |
+## Before you start: class pipeline (shared class code)
+Team 3 uses the class pipeline as it is, from the repository root. The modeling steps read the class S3 export files (`exports/station_info.parquet` and `exports/station_status/nyc_date=*/`). The root notebook [`5-weekly-training-export`](../../5-weekly-training-export.ipynb) produces these from the silver tables. The modeling steps do not read the gold tables: the gold notebook uses a 30-minute horizon, and the Team 3 models use 60 minutes.
 
-File names are kept as in the original, because the notebooks load `pipeline_config` and `shared-station-feature-pipeline` by name. Team 3 did not rerun these notebooks; they read and write the shared class catalog.
+| Order | Root notebook | What it builds |
+|---|---|---|
+| a | [`0-citibike_station_info_downloader`](../../0-citibike_station_info_downloader.ipynb), [`0-citibike_station_status_downloader`](../../0-citibike_station_status_downloader.ipynb) | Raw feed archive |
+| b | [`1-citibike-station-info-json-processor`](../../1-citibike-station-info-json-processor.ipynb), [`1-citibike_json_status_processor`](../../1-citibike_json_status_processor.ipynb) | Bronze tables |
+| c | [`2-citibike-station-info-silver`](../../2-citibike-station-info-silver.ipynb), [`2-citibike-station-status-silver`](../../2-citibike-station-status-silver.ipynb) | Silver tables |
+| d | [`shared-station-feature-pipeline`](../../shared-station-feature-pipeline.ipynb), [`3-citibike-stockout-prediction-gold`](../../3-citibike-stockout-prediction-gold.ipynb), [`pipeline_config.py`](../../pipeline_config.py) | Shared features, gold tables, configuration |
+| e | [`5-weekly-training-export`](../../5-weekly-training-export.ipynb) | The S3 exports the modeling steps read |
 
-How step 01 connects to step 02: the modeling notebooks read the class S3 export files (`exports/station_info.parquet` and `exports/station_status/nyc_date=*/`), which the root notebook [`5-weekly-training-export`](../../5-weekly-training-export.ipynb) produces from the silver tables. They do not read the gold tables. The gold notebook uses a 30-minute horizon; the Team 3 models use 60 minutes.
+On December 4, 2026, none of these root files had changed since the November 17 check (class `main` at `1eb11a9`).
+
+**Why the live feed reads the public feed directly:** the class daily export arrives at least four hours after its day ends, which is too late for one-hour alerts. Training uses the class exports; live scoring reads the public station feed once per interval.
+
+## Step 01: setup helpers
+`step_01_setup/` holds two small notebooks used while rerunning steps 02–05. `setup_link_run_folder` copies a new run folder to the fixed name that later steps read (after step 02 cells 11 and 28, and after step 03). `setup_check_fingerprints` compares your model files with the freeze record before step 04b. Neither changes any data.
 
 ## Step 02: model comparison
 `step_02_positive_count_model_comparison.py`. This notebook rebuilds the 100-station cohort, reads only dated training and validation partitions, builds point-in-time features and compares model types. It also tested trip and weather features, which were not kept. Every selection used the same validation candidates. Result: a positive-count boosted tree.
@@ -59,7 +57,7 @@ How step 01 connects to step 02: the modeling notebooks read the class S3 export
 `step_03_acs_controls_intervals_neighborhood_audit.py`. This notebook adds six ACS measures to seven station features and trains the histogram gradient boosting model on data before September 28. It runs shuffled-ACS controls and paired station-day resampling intervals, plus an audit by station-area group. It reads only August 24 to October 4 and writes only a new private folder. The bike and dock models it saved became the frozen models (see `docs/Citi_Bike_Freeze_Record_APPROVED_2026-11-10.md` and `docs/Citi_Bike_ACS_Controls_and_Audit_Results_2026-11-10.md`).
 
 ## Step 04: validation replay
-`step_04_candidate_key_level_validation_replay.py`. This notebook replays the September 28 to October 4 validation week, poll by poll, through the pilot scorer. It then compares the result with a batch prediction from the same model files. It passes when the scored keys, the selected alerts and their labels are identical, and the largest probability difference is below 1e-12.
+`step_04_candidate_key_level_validation_replay.py`. This notebook replays the September 28 to October 4 validation week, poll by poll, through the scorer, which it carries as embedded, hash-checked files. It then compares the result with a batch prediction from the same model files. It passes when the scored keys, the selected alerts and their labels are identical, and the largest probability difference is below 1e-12.
 
 **Freeze and test week.** After step 04 the model was approved and frozen, then scored once on October 5 to 11. With up to five alerts per outcome per update, histogram gradient boosting had 1,924 bike and 2,603 dock true positives (Recall 58.9% and 50.9%; Precision 19.3% and 26.1%). Logistic regression had 1,640 and 2,234, and the low-count rule 1,614 and 2,144. The week is labeled "partly exposed through earlier aggregate label counts" and is closed to new scoring. The notebook is `step_04b_test_week_scoring/step_04b_one_time_test_week_scoring.py`. See `docs/Citi_Bike_Reserved_Test_Week_Result_2026-11-10.md` and its correction note.
 
@@ -71,55 +69,32 @@ How step 01 connects to step 02: the modeling notebooks read the class S3 export
 
 A repeat run matched exactly except some lasso (L1) rows in Part 3. That is likely because that solver shuffles rows without a fixed seed, but this was not directly tested.
 
-## Step 06: live pilot
-| File | Use |
+## Step 06: live six-method feed
+See [`step_06_live_feed/README.md`](step_06_live_feed/README.md) for the files, methods, data sources, staging and stop rules. In short:
+- **Schedule:** a Databricks job with a cron trigger, every 15 minutes from 6:00 a.m. to 8:15 p.m. New York. Each start is a short run of `tasks/live_score_one_interval.py`.
+- **Each run:** reads the feed once, scores the eligible stations with six methods (five alerts per method and outcome), settles earlier predictions whose hour has passed, and writes the dashboard files under `pilot/v2/`.
+- **Storage:** Delta tables in Unity Catalog, written with idempotent `MERGE`.
+- **Models:** the approved boosting model (registered version 1, read from a hash-checked cached copy) and the two boosting variants (loaded from MLflow). Each method's daily results are logged to an MLflow experiment.
+- **Cost control:** a daily guard reads billed usage and skips intervals once a New York day would pass 65 DBU.
+- **Model choice:** `analysis/live_model_selection.py` applies rules approved on December 4, before any live result: a December 4–11 window, bikes and open docks judged separately, and boosting kept unless another method's 99% day-level bootstrap interval for the difference in shortages caught is entirely above zero.
+
+**Run the local checks**
+```
+cd step_06_live_feed
+python3 -m pytest -q -p no:cacheprovider tests
+```
+
+## Step 07: final results
+The notebooks to open first in Databricks.
+
+| File | What it does |
 |---|---|
-| `step_06_pilot_window_job_v18_IMPORT_INTO_DATABRICKS.py` | The exact notebook the scheduled job runs. It embeds the pilot code as a fingerprinted package. Import this one. |
-| `step_06_pilot_window_job_v18_COMMENTED_READING_COPY.py` | The same notebook with comments, for reading. The code is identical. |
-| `prototype/` | The pilot code (commented), its tests, `cohort_reconstructed.csv` (the 100 stations) and `model_parameters.json` |
+| `00_README.py` | Five questions, each with a link: is it running (the job), where are the models, how are results tracked (MLflow), which model is best (`01_Final_Results`), and the dashboard. Links are found by name, so no workspace ID is stored |
+| `01_Final_Results.py` | Read-only, about a minute. The question, the six methods, today's feed status, the six registered models, the development results, and the live results with the selection rules applied. It runs `../step_06_live_feed/analysis/live_model_selection`. Before December 11 has ended and settled, the result is marked interim and gives no decision |
+| `setup/Register_Final_Models.py` | Registers the six trained models (three methods × two outcomes) in `workspace.citibike_team3_final` with the alias `live`. Each is checked to give identical Risk Scores, on 500 rows, to the model the live task loads. It reads `step_06_live_feed/inputs/live_config_v2.json` once its MLflow placeholders are filled in |
+| `setup/Build_Dashboard.py` | Creates or updates the Lakeview dashboard *Citi Bike Team 3 - Live Model Comparison* (read-only queries on the live tables) and its refresh schedule on the SQL warehouse |
 
-**What the job does:**
-- It polls the public station feed every 5 minutes inside two daily windows: 06:30 to 10:30 and 15:30 to 20:30 New York time.
-- It gives every station a Risk Score with the approved histogram gradient boosting model and flags the five highest per outcome per update. It also records the five stations a simple low-count rule would flag.
-- About 60 minutes later, it checks what actually happened.
-- After each window and its one-hour outcome tail, it publishes predictions, outcomes and a run-health file under `pilot/v1/`.
-- The pilot sends no alerts to anyone.
-
-**Prototype modules, in the order a window runs:**
-1. `pilot_job_entry.py` checks the model and ACS fingerprints. It stops with exit code 4 if any differ.
-2. `window_runner.py` and `window_runner_cli.py` drive one window.
-3. `pilot_loop.py` polls the feed.
-4. `private_artifacts.py` saves each raw feed response with a fingerprint.
-5. `normalization.py` cleans each poll.
-6. `candidate_scorer_acs.py`, `batch_scorer.py` and `scoring.py` score the stations.
-7. `outcomes.py` labels outcomes after 60 minutes.
-8. `pilot_state.py` keeps the state and checkpoints.
-9. `s3_publisher.py` publishes the window files.
-
-Support modules:
-- `dashboard_view.py`: an offline monitoring view of a window
-- `check_outcomes.py`: a self-check of the outcome matching
-- `replay_guard.py`: keeps historical replays off the test week
-- `candidate_scorer.py`: an earlier experimental scorer
-- `live_demo.py`: a one-poll public feed demo
-- `make_job_notebook.py` with `job_notebook_template.txt`: the notebook builder
-
-The deployed notebook embeds the uncommented versions of the pilot modules. The commented copies here have the same code, checked by comparing Python syntax trees. Import the deployed notebook as is. It is the exact file the job runs. You only need to rebuild it if the model fingerprints change (see `RUNBOOK.md` section 4). To rebuild it, first recreate the station-to-group file with `setup/rebuild_station_groups.py`, then run `make_job_notebook.py`. The rebuilt notebook was checked: it has the same code and identical data files as the deployed one. Its fingerprint differs because of the added comments.
-
-**How the job is configured**
-- One task running the v18 notebook on serverless compute.
-- Schedule: cron `0 25 6,15 * * ?`, time zone America/New_York (runs start at 06:25 and 15:25).
-- Parameters: `publish_mode = on` (`off` and `dry_run` also exist), `retention_keep_last = 3`, `takeover_owner` blank (crash recovery is manual).
-- Timeout 6 hours 30 minutes; one concurrent run; no retries; email on failure.
-- Credentials are read at run time with `dbutils.secrets.get` from a Databricks secret scope. No key is stored in this repository.
-- The operations note in `docs/` is for v17. v18 adds a kill-safe restart, which sets orphaned checkpoint files aside and never deletes them. It also adds the S3 publisher: conditional writes, read-back checks, nothing outside `pilot/v1/`, and no overwrites (a corrected file gets a `_v2` name).
-
-**Run the tests**
-```
-cd step_06_pilot/prototype
-python3 -m pytest -q -p no:cacheprovider
-```
-Result on this package, November 16, 2026: 88 passed. The tests cover the pilot code only. They do not cover the notebooks, external data or the Databricks environment.
+Import the folder next to `step_06_live_feed/`, so the relative `%run` path resolves.
 
 ## Approved model files and ACS table
 Both live in a private Databricks workspace and are not in this repository. Their fingerprints are fixed by the approved freeze record (`docs/Citi_Bike_Freeze_Record_APPROVED_2026-11-10.md`, SHA-256 `0118cb65eac2d22dcc5a86306f78a1e56fc90dd5a21129821ba452b84ec9c324`).
@@ -135,17 +110,18 @@ The cohort's fingerprint (SHA-256 of the sorted, newline-joined station IDs) is 
 
 ## Results and limits
 - There was one test week, and the same 100 stations were used for training and testing. Results do not show network-wide or long-term performance.
-- Counts are 5-minute snapshots. They are not separate incidents, and they are not prevented shortages.
+- Counts are snapshots (5-minute polls in development, 15-minute intervals live). They are not separate incidents, and they are not prevented shortages.
 - Risk Scores are for ranking only; they are not calibrated probabilities.
 - ACS measures act mainly as a station profile. Shuffled ACS values gave the same bike gain and about half to three quarters of the dock gain. They do not show that neighborhood traits predict or cause shortages.
 - Station-area group results describe areas, not riders. Poverty share is both a model input and the grouping variable. See `docs/M2_Equity_Wording_2026-11-15.md`.
-- **Live pilot results are operations monitoring, not model evaluation.**
+- **Live comparison:** the six methods are compared on December 4–11, 2026 with rules fixed in advance. Before that window has ended and settled, live figures are descriptive only.
 
 ## Not included, and why
-- The step 01a downloaders and other root notebooks: they are already at the repository root.
+- The class pipeline notebooks: they are at the repository root (see "Before you start").
 - The review-only check notebooks: they verified earlier runs and are not needed to rerun the project.
 - Project plan and working records: internal planning documents.
 - Trained model files: kept in the private workspace and identified by fingerprint above.
-- Raw feed archives, checkpoints, state databases and S3 data files: these are data, not code.
-- The station-to-group file (poverty and no-vehicle thirds) as a separate file: kept out by team decision. `setup/rebuild_station_groups.py` rebuilds it from the ACS table when the pilot notebook needs rebuilding. The deployed pilot notebook already contains a copy inside its embedded package.
-- Credentials of any kind.
+- Workspace inputs for steps 06 and 07 (cached model copies, cohort table, logistic parameters): see the RUNBOOK, "Before step 06".
+- Raw feed archives, Delta tables, S3 data files and MLflow runs: these are data, not code.
+- Workspace identifiers: the eight MLflow IDs in `step_06_live_feed/inputs/live_config_v2.json` are placeholders (see step 06's README).
+- Credentials of any kind. AWS keys are read at run time from a Databricks secret scope.
