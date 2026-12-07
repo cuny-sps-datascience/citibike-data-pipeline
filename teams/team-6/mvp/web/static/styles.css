@@ -46,6 +46,12 @@ button:disabled { opacity: .55; cursor: default; }
 .results { min-height: 25rem; }
 #inventory { background: #edf5ff; padding: .7rem .8rem; border-radius: .45rem; margin-top: .9rem; }
 #inventory-time { margin: .2rem 0 0; }
+.scheduled-card { border: 1px solid var(--line); border-radius: .45rem; background: #f5f9fc; margin-top: 1rem; padding: .75rem .8rem; }
+.scheduled-card h3 { font-size: 1rem; margin: 0 0 .35rem; }
+.scheduled-card p { margin: .15rem 0; }
+#scheduled-estimate { color: var(--blue); font-variant-numeric: tabular-nums; }
+#scheduled-status[data-stale] { color: #844d0c; }
+#scheduled-model { overflow-wrap: anywhere; }
 .headline-value { display: grid; margin-block: 1.35rem .65rem; }
 .headline-value strong { color: var(--blue); font-size: clamp(3.1rem, 10vw, 5.2rem); line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.07em; }
 .headline-value span { margin-top: .38rem; }

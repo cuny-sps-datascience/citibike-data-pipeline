@@ -47,6 +47,7 @@ def build_job(release, notebook_path, enable_schedule=False):
                     "expected_station_count": str(release["expected_station_count"]),
                     "artifact_root": release["artifact_root"],
                     "predictions_table": release["predictions_table"],
+                    "published_forecast_path": release.get("published_forecast_path", ""),
                     "mode": "both",
                     "scheduled_trigger_utc": "{{job.trigger.time.iso_datetime}}",
                     "job_trigger_type": "{{job.trigger.type}}",

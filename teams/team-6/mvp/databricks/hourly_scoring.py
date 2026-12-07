@@ -28,13 +28,18 @@ def validate_scored_batch(predictions, station_ids, model_version, issue, target
         raise ValueError("The scored issue or target differs from the validated hourly batch.")
 
 
-def saved_job_rows(spark, table, run_id, issue, target, model_version):
+def saved_job_rows(spark, table, run_id, issue, target, model_version, trigger_type):
     from pyspark.sql import functions as F
 
+    spark.conf.set("spark.sql.session.timeZone", "UTC")
     return spark.read.table(table).where(
         (F.col("target_hour_utc") == target.to_pydatetime())
         & (F.col("issued_at_utc") == issue.to_pydatetime())
         & (F.col("model_name") == "team6_volume_bundle")
         & (F.col("model_version") == model_version)
         & (F.col("job_run_id") == run_id)
-    ).select("station_id", "requested_model", "model_used").collect()
+        & (F.col("trigger_type") == trigger_type)
+    ).select(
+        "station_id", "station_name", "requested_model", "model_used", "predicted_departures",
+        F.date_format("received_at_utc", "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX").alias("received_at_utc"),
+    ).collect()

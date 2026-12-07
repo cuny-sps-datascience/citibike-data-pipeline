@@ -68,6 +68,18 @@
           <ul id="comparison" aria-label="Departure estimates by model input"></ul>
           <p id="typical" class="detail"></p>
         </div>
+        <section class="scheduled-card" aria-labelledby="scheduled-title">
+          <h3 id="scheduled-title">Latest scheduled forecast</h3>
+          <div aria-live="polite">
+            <p id="scheduled-status" class="detail">Loading the saved forecast…</p>
+            <div id="scheduled-output" hidden>
+              <p><strong id="scheduled-estimate"></strong> expected departures</p>
+              <p id="scheduled-target" class="detail"></p>
+              <p id="scheduled-issue" class="detail"></p>
+              <p id="scheduled-model" class="detail"></p>
+            </div>
+          </div>
+        </section>
         <small class="model-note">Estimates count recorded trip starts. Live station status checks operating availability. The fitted model uses calendar and forecast weather.</small>
       </section>
     </div>

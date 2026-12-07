@@ -18,8 +18,13 @@ const localHour = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric",
   year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
+const scheduledHour = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", month: "short", day: "numeric",
+  hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
 let loadedForecast = null;
 let selectionVersion = 0;
+let scheduledRequest = 0;
 
 function selection() {
   return { station: element("station").value, target: element("date").value + "T" + element("hour").value + ":00" };
@@ -86,7 +91,37 @@ function showInventory(status) {
     : "";
 }
 
+function showScheduled(result, messageText = "No scheduled forecast is available for this station.") {
+  const status = element("scheduled-status");
+  const stale = result?.status === "stale";
+  const forecast = result?.forecast;
+  const text = stale ? "Stale · target hour ended" : forecast ? "" : messageText;
+  status.textContent = text;
+  status.hidden = !text;
+  status.toggleAttribute("data-stale", stale);
+  element("scheduled-output").hidden = !forecast;
+  if (!forecast) return;
+  element("scheduled-estimate").textContent = number.format(forecast.predicted_departures);
+  element("scheduled-target").textContent = "Target " + scheduledHour.format(new Date(result.target_hour_utc));
+  element("scheduled-issue").textContent = "Issued " + scheduledHour.format(new Date(result.issued_at_utc));
+  element("scheduled-model").textContent = "Model " + result.model_version +
+    (forecast.model_used === "calendar" ? " · Calendar fallback" : "");
+}
+
+async function refreshScheduled() {
+  const station = element("station").value;
+  if (!station) return;
+  const request = ++scheduledRequest;
+  try {
+    const result = await api("/api/scheduled?" + new URLSearchParams({ station }));
+    if (request === scheduledRequest) showScheduled(result);
+  } catch {
+    if (request === scheduledRequest) showScheduled(null);
+  }
+}
+
 async function refreshLive() {
+  refreshScheduled();
   const version = selectionVersion;
   busy(true);
   message("Loading live Citi Bike status and the next-hour forecast…");
@@ -147,6 +182,10 @@ for (const id of ["station", "date", "hour"]) {
     output.hidden = true;
     caption.textContent = "Ready to estimate your selected hour.";
     message("");
+    if (id === "station") {
+      showScheduled(null, "Loading the saved forecast…");
+      refreshScheduled();
+    }
   });
 }
 
@@ -190,7 +229,11 @@ async function initialize() {
     await refreshLive();
   } catch (error) {
     message(error.message, true);
+    showScheduled(null);
   }
 }
 
 initialize();
+window.setInterval(() => {
+  if (!document.hidden) refreshScheduled();
+}, 60_000);

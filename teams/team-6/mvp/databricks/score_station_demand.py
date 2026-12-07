@@ -26,6 +26,7 @@ from forecast_storage import table_identifier, write_forecasts
 from hourly_scoring import saved_job_rows, trigger_and_target, validate_scored_batch
 from live_weather import collect_forecasts, forecast_locations, save_forecasts
 from next_hour import issue_time, score_next_hour
+from published_forecast import publish_verified_forecast
 
 release_path = MVP_ROOT / "databricks" / "release.json"
 release = json.loads(release_path.read_text()) if release_path.is_file() else {}
@@ -47,6 +48,7 @@ dbutils.widgets.text("job_trigger_type", "", "Databricks job trigger type")
 dbutils.widgets.text("job_run_id", "", "Databricks job run ID")
 dbutils.widgets.text("expected_model_version", "", "Pinned hourly bundle version")
 dbutils.widgets.text("expected_station_count", "", "Expected hourly cohort size")
+dbutils.widgets.text("published_forecast_path", "", "Optional latest scheduled forecast JSON path")
 
 model_path = dbutils.widgets.get("model_dir").strip()
 output_path = dbutils.widgets.get("artifact_root").strip()
@@ -73,6 +75,7 @@ job_trigger_type = dbutils.widgets.get("job_trigger_type").strip()
 job_run_id = dbutils.widgets.get("job_run_id").strip()
 expected_version = dbutils.widgets.get("expected_model_version").strip()
 expected_station_count = dbutils.widgets.get("expected_station_count").strip()
+published_forecast_path = dbutils.widgets.get("published_forecast_path").strip()
 hourly_job = bool(any((release_id, scheduled_trigger, job_trigger_type, job_run_id,
                        expected_version, expected_station_count)))
 target = None
@@ -174,7 +177,9 @@ else:
         output.write(predictions.to_parquet(index=False))
     print(f"PREDICTIONS={prediction_path}")
 if hourly_job:
-    saved = saved_job_rows(spark, table_identifier(predictions_table), job_run_id, as_of, target, expected_version)
+    saved = saved_job_rows(
+        spark, table_identifier(predictions_table), job_run_id, as_of, target, expected_version, job_trigger_type,
+    )
     saved_stations = {row.station_id for row in saved}
     job_report.update(
         issued_at_utc=as_of.isoformat(),
@@ -186,10 +191,15 @@ if hourly_job:
                                     for row in saved),
         weather_errors=weather_errors,
     )
+    if len(saved) != len(expected_stations) or saved_stations != expected_stations:
+        print(f"HOURLY_SCORING_RESULT={json.dumps(job_report, sort_keys=True)}")
+        raise ValueError("Forecast storage readback does not match the expected hourly station cohort.")
+    job_report.update(publish_verified_forecast(
+        published_forecast_path, job_trigger_type, saved,
+        model_version=expected_version, job_run_id=job_run_id, issued_at_utc=as_of, target_hour_utc=target,
+    ))
     result = json.dumps(job_report, sort_keys=True)
     print(f"HOURLY_SCORING_RESULT={result}")
-    if len(saved) != len(expected_stations) or saved_stations != expected_stations:
-        raise ValueError("Forecast storage readback does not match the expected hourly station cohort.")
     dbutils.notebook.exit(result)
 display(predictions[[
     "station_id", "station_name", "target_new_york", "model_used", "predicted_departures",
