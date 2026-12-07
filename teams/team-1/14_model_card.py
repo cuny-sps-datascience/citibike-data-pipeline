@@ -6,8 +6,7 @@
 # MAGIC %md
 # MAGIC # 14 · Model cards (skops)
 # MAGIC Builds one **model card** (`README.md`) per champion model (empty, full) with
-# MAGIC [skops](https://skops.readthedocs.io). **You write the prose in cell 2**; the code fills in everything that comes
-# MAGIC from the pipeline, so the numbers can't drift from the tables:
+# MAGIC [skops](https://skops.readthedocs.io). 
 # MAGIC
 # MAGIC | Filled in by code | Source |
 # MAGIC |---|---|
@@ -65,13 +64,7 @@ print(f"skops {skops.__version__}; scope={C.SCOPE}; targets={TARGETS}\ncards -> 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 2 · ✍️ Your writing
-# MAGIC Replace each `TODO` with your own text (Markdown works: **bold**, lists, links). Placeholders, filled in per card:
-# MAGIC `{target}` → *empty* / *full*; `{state}` → "no bikes available" / "no open docks"; `{stations}` → number of stations
-# MAGIC in this run (e.g. 100 or ~2,300); `{scope}` → "100-station MVP (the live system)" / "full network (…)".
-# MAGIC Don't type numbers the code fills in (metrics, dates, counts, threshold): they come from the tables of whoever runs this.
-# MAGIC Anything still starting with `TODO` is shown in the card as a visible placeholder, so you can build and look at a
-# MAGIC draft at any point. The code adds tables and plots **after** your text in each section.
+# MAGIC ## 2 · Text of model cards
 
 # COMMAND ----------
 
