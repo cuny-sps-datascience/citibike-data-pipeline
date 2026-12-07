@@ -6,6 +6,7 @@
   "predictions_table": "workspace.citibike_3h.team6_station_hourly_forecasts",
   "artifact_root": "/Volumes/workspace/citibike_3h/exports/team6_next_hour/production-20261203",
   "station_geometry_path": "/Volumes/workspace/citibike_3h/inputs/team6_next_hour/expansion-april-october-20261203/station_map.parquet",
+  "published_forecast_path": "/Volumes/workspace/citibike_3h/team6_forecast_feed/latest.json",
   "bundle_sha256": {
     "both.txt": "95fc3a49079b4e2436e5e3ab69423311de166d014f3189489ac5a21557085837",
     "calendar.txt": "6a8365b2665b0eacfe78c0ecfa14584d7245d25fd3634b2f49dba39789972ea1",

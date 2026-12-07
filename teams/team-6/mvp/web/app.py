@@ -19,6 +19,7 @@ from live_bike import LiveStationFeed
 from live_weather import collect_forecasts, forecast_locations
 from mvp_data import WEATHER_FEATURES, ZONE
 from next_hour import score_next_hour, score_weather_scenarios
+from published_feed import PublishedForecasts
 
 
 def target_hour(value):
@@ -56,7 +57,7 @@ def forecast_details(row, target):
     }
 
 
-def create_app(model_dir):
+def create_app(model_dir, *, published_forecast_path=None):
     app = Flask(__name__, static_folder=WEB_ROOT / "static", static_url_path="/assets")
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
     manifest = json.loads((model_dir / "manifest.json").read_text())
@@ -67,6 +68,9 @@ def create_app(model_dir):
     station_options = stations[["station_id", "station_name"]].to_dict("records")
     station_names = stations.set_index("station_id").station_name.to_dict()
     bike_feed = LiveStationFeed()
+    feed_file = os.environ.get("TEAM6_PUBLISHED_FEED_FILE")
+    feed_path = os.environ.get("TEAM6_PUBLISHED_FEED_VOLUME_PATH") or published_forecast_path
+    published = PublishedForecasts(feed_path, feed_file, app.logger)
 
     def station_id(value):
         if not isinstance(value, str) or value not in classes:
@@ -122,6 +126,13 @@ def create_app(model_dir):
             estimates={method: float(row.predicted_departures)},
         )
 
+    @app.get("/api/scheduled")
+    def scheduled():
+        station = station_id(request.args.get("station"))
+        response = jsonify(published.lookup(station))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.get("/api/weather")
     def weather():
         station, target = selection(request.args.to_dict())
@@ -164,7 +175,8 @@ def hosted_app():
         with (bundle / filename).open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != expected:
                 raise ValueError(f"The deployed model file {filename} does not match the pinned release.")
-    return create_app(bundle)
+    feed_path = release.get("published_forecast_path") if os.environ.get("DATABRICKS_APP_PORT") else None
+    return create_app(bundle, published_forecast_path=feed_path)
 
 
 if __name__ == "__main__":

@@ -57,3 +57,11 @@ The [proposal draft](https://github.com/cuny-sps-datascience/citibike-data-pipel
 - The December 4 training smoke test refitted the four September comparison models and exactly reproduced all **20,819** saved holdout predictions. This reran the frozen historical benchmark. The October evaluation remains gated on the official release. [September training and test](https://dbc-d00cbd4c-c74c.cloud.databricks.com/?o=7474644096185196#job/1045076429155148/run/133494634647707)
 
 Check `/Volumes/workspace/citibike_3h/exports/team6_next_hour/weekly-refresh-20261204/daily_checks` for dated readiness and operational evidence and the matching `inputs/team6_next_hour/weekly-refresh-20261204` folder for official archive receipts and newly prepared panels. Recurring tasks are subject to workspace fair-use quotas and source availability.
+
+## Scheduled forecast API
+
+After verifying a complete periodic batch in Delta, the hourly scorer publishes a small JSON snapshot to the `published_forecast_path` in the [release manifest](../databricks/release.json). It contains the station estimates, issue and target, model version, and Databricks job run ID. Run Now checks stay out of the feed. If publication fails, `published_forecast_status` records the error separately from the successful forecast write.
+
+The app's **Latest scheduled forecast** card reads `/api/scheduled?station=5137.11` for the selected station. The Databricks app uses its managed identity and has read-only access to the dedicated forecast-feed volume. Flask caches the snapshot for one minute and marks the last batch stale once its target hour ends. The interactive weather scenario still runs with the bundled model. [Fulton Street scheduled endpoint](https://team6-station-demand-7474644096185196.aws.databricksapps.com/api/scheduled?station=5137.11) · [Verified initial publication](https://dbc-d00cbd4c-c74c.cloud.databricks.com/?o=7474644096185196#job/1034368185249527/run/17588920435976)
+
+An external Flask deployment can set `TEAM6_PUBLISHED_FEED_FILE` to a local copy of the snapshot. Use an authorized file transfer and replace the local copy after the download completes. External hosting requires a separate approved sync destination. Browser requests never need Databricks credentials or a warehouse query.
