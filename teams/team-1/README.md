@@ -1,4 +1,4 @@
-# Team 1 · Candace Grant — Citi Bike station availability, 15 minutes ahead
+# Team 1 · DATA 622 MACHINE LEARNING AND BIG DATA — Citi Bike station availability, 15 minutes ahead
 
 Team 1 agreed that each member builds the full project independently on Databricks Free Edition, then cross-references results. This folder is my build.
 
