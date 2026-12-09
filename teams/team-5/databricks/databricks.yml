@@ -1,0 +1,50 @@
+# Team 5 weather and Citi Bike demand jobs. The workspace comes from the CLI profile (--profile) or DATABRICKS_HOST.
+bundle:
+  name: citibike-team5-weather
+
+include:
+  - resources/*.yml
+
+# src/ and data_pipeline/ are one level up.
+sync:
+  paths:
+    - ../src
+    - ../data_pipeline
+
+variables:
+  catalog:
+    description: Unity Catalog catalog that holds the volume
+    default: workspace
+  schema:
+    description: Schema for the team's volume and any tables
+    default: team5_weather
+  volume:
+    description: Volume over the team's S3 prefix (external) or a managed volume
+    default: transfer
+  s3_prefix:
+    description: S3 location of the team's data
+    default: s3://cuny-sps-citibike-archive/contributions/team-5
+  data_root:
+    description: DATA_ROOT for the scripts
+    default: /Volumes/workspace/team5_weather/transfer   # must match catalog, schema and volume
+  secret_scope:
+    description: Secret scope with aws_access_key_id and aws_secret_access_key, if the jobs read S3 directly
+    default: team5
+  schedule_status:
+    description: PAUSED or UNPAUSED for every schedule in the bundle
+    default: PAUSED
+  num_threads:
+    description: LightGBM threads per task
+    default: "4"
+
+targets:
+  dev:
+    mode: development
+    default: true
+
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      schedule_status: PAUSED
