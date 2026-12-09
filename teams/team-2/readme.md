@@ -10,12 +10,13 @@ The analysis behind the model is in `notebooks/`. This folder holds what runs in
 2. [How production runs](#how-production-runs)
 3. [Where things live](#where-things-live)
 4. [The model](#the-model)
-5. [Station groups](#station-groups)
-6. [Reliability](#reliability)
-7. [Running and testing locally](#running-and-testing-locally)
-8. [Changing the code](#changing-the-code)
-9. [Incident log](#incident-log)
-10. [The notebooks folder](#the-notebooks-folder)
+5. [Evaluation on unseen months](#evaluation-on-unseen-months)
+6. [Station groups](#station-groups)
+7. [Reliability](#reliability)
+8. [Running and testing locally](#running-and-testing-locally)
+9. [Changing the code](#changing-the-code)
+10. [Incident log](#incident-log)
+11. [The notebooks folder](#the-notebooks-folder)
 
 ## What is in this folder
 
@@ -24,11 +25,13 @@ The analysis behind the model is in `notebooks/`. This folder holds what runs in
 2_score_live.ipynb            hourly: G status, station availability, weather, expected trips, logs
 3_monitor_page.ipynb          hourly: builds the page from the logs and publishes it to S3
 4_edge_case_tests.ipynb       hourly, first: checks the feed logic on made up inputs
+5_production_evaluation.ipynb one time: scores the live model on the October and November trip files
 production_common.py          shared settings and helpers: paths, feeds, features, G status, weather
 run_hourly.py                 local runner: tests, scorer and page in one command
 models/gbm_live_v1.txt        the LightGBM model in its own text format
 models/gbm_live_v1.json       feature list, category lists, station list and model metadata
 data/mta_g_train_stops.csv    G stops with coordinates (MTA station list)
+evaluation/                   results of 5_production_evaluation: hourly predictions and three summary tables
 notebooks/                    analysis, proposal and the original Databricks pipeline (see below)
 ```
 
@@ -72,6 +75,22 @@ A LightGBM model with a Poisson objective, the same as stage 4 of the analysis, 
 | LightGBM, live | 2.626 |
 
 Trained on normal service hours from January to September 2026, with closure hours left out. On average it predicts about 5% low, mostly at the busiest hours. Saved in LightGBM's text format so it loads on any Python version.
+
+## Evaluation on unseen months
+
+`5_production_evaluation.ipynb` scores the live model on every hour of October and November 2026, two months it never saw, and compares the predictions with the actual trips. November 16 to 30 is the course production window. It is not part of the hourly job: it runs once on a PC with the two trip files downloaded (commands at the top of the notebook), and its results are saved in `evaluation/`. December trips are published in early January, so the live log from December 8 on can be scored the same way then.
+
+| Period, normal service hours | RMSE | Bias |
+|---|---|---|
+| October | 2.728 | 14.5% low |
+| November 1 to 15 | 2.466 | 12.3% low |
+| November 16 to 30 (production window) | 2.078 | 5.1% low |
+| October and November | 2.534 | 12.4% low |
+| August to September test | 2.632 | 5.6% low |
+
+* Accuracy holds on new months, but the model runs low: October and early November drew more riders than the January to September data implies.
+* The worst day is Thanksgiving (November 26), when riding came in at 28% of the expected level; the training data has no Thanksgiving.
+* On the 8 Greenpoint closure nights (October 12 to 15 and November 2 to 5), trips near the G rose 14% relative to the comparison stations, and came out ahead on 7 of 8 nights (6 of 7 counting full nights only, since Columbus Day cuts October 12 short). That direction matches the analysis, at the edge of statistical significance.
 
 ## Station groups
 
