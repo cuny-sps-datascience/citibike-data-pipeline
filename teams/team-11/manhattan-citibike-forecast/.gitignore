@@ -1,0 +1,10 @@
+__pycache__/
+.ipynb_checkpoints/
+.env
+.env.*
+local-forecast-data/
+DATABRICKS_REVIEW.md
+PUBLISHING.md
+*.parquet
+*.ubj
+*.cbm
