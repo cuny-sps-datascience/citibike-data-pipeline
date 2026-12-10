@@ -5,16 +5,23 @@
 
 -- COMMAND ----------
 
-CREATE OR REPLACE TABLE workspace.manhattan_citibike.live_forecast_verification_metrics
+CREATE WIDGET TEXT project_schema DEFAULT 'workspace.manhattan_citibike';
+
+-- COMMAND ----------
+
+USE CATALOG IDENTIFIER(split_part(:project_schema, '.', 1));
+USE SCHEMA IDENTIFIER(split_part(:project_schema, '.', 2));
+
+CREATE OR REPLACE TABLE live_forecast_verification_metrics
 USING DELTA AS
 WITH observed AS (
     SELECT p.release_name, p.station_code, p.hour_utc, SUM(p.rental_count) AS rentals
-    FROM workspace.manhattan_citibike.rental_backfill_parts AS p
+    FROM rental_backfill_parts AS p
     WHERE p.row_type = 'count'
       AND p.station_code <> 'Lab - NYC - Monolith'
       AND EXISTS (
           SELECT 1
-          FROM workspace.manhattan_citibike.trip_release_status AS r
+          FROM trip_release_status AS r
           WHERE r.release_name = p.release_name AND r.ingested_at_utc IS NOT NULL
       )
     GROUP BY p.release_name, p.station_code, p.hour_utc
@@ -33,7 +40,7 @@ matched AS (
         f.target_hour_utc < a.hour_utc AS inferred_zero,
         CASE WHEN f.target_hour_utc = a.hour_utc THEN a.rentals ELSE 0 END AS actual,
         f.predicted_rentals AS predicted
-    FROM workspace.manhattan_citibike.station_hour_forecasts AS f
+    FROM station_hour_forecasts AS f
     JOIN gaps AS a
       ON f.station_code = a.station_code
      AND f.target_hour_utc BETWEEN
@@ -63,5 +70,5 @@ GROUP BY release_name, model_id, forecast_horizon, evaluation;
 -- COMMAND ----------
 
 SELECT *
-FROM workspace.manhattan_citibike.live_forecast_verification_metrics
+FROM live_forecast_verification_metrics
 ORDER BY release_name DESC, model_id, forecast_horizon, evaluation;

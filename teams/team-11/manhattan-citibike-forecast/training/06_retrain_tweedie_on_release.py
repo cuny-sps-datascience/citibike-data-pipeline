@@ -12,6 +12,7 @@
 # COMMAND ----------
 
 import json
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,14 +20,18 @@ import mlflow
 import mlflow.xgboost
 
 spark.sql("SET TIME ZONE 'UTC'")
-dbutils.widgets.text("model_data", "/Volumes/workspace/manhattan_citibike/model_data")
+dbutils.widgets.text("project_schema", "workspace.manhattan_citibike")
+schema = dbutils.widgets.get("project_schema").strip()
+if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*", schema):
+    raise ValueError("project_schema must be catalog.schema.")
+dbutils.widgets.text("model_data", "")
 dbutils.widgets.text("production_bundle", "tweedie-databricks-benchmark-dec03")
 dbutils.widgets.text("experiment", "/Users/YOUR_WORKSPACE_USER/Manhattan Citi Bike/manhattan_citibike_models")
 dbutils.widgets.dropdown("training_device", "cpu", ["cpu", "cuda"])
 training_device = dbutils.widgets.get("training_device")
-volume = Path(dbutils.widgets.get("model_data"))
+volume_override = dbutils.widgets.get("model_data").strip()
+volume = Path(volume_override or f"/Volumes/{schema.replace('.', '/')}/model_data")
 published = volume / dbutils.widgets.get("production_bundle")
-schema = "workspace.manhattan_citibike"
 examples = f"{schema}.live_weather_training_examples"
 releases = f"{schema}.trip_release_status"
 pending = spark.sql(f"""
