@@ -5,15 +5,18 @@
 
 -- COMMAND ----------
 
-CREATE OR REPLACE VIEW workspace.manhattan_citibike.live_weather_training_examples AS
+USE CATALOG IDENTIFIER(split_part(:project_schema, '.', 1));
+USE SCHEMA IDENTIFIER(split_part(:project_schema, '.', 2));
+
+CREATE OR REPLACE VIEW live_weather_training_examples AS
 WITH observed AS (
     SELECT p.release_name, p.station_code, p.hour_utc, SUM(p.rental_count) AS rental_count
-    FROM workspace.manhattan_citibike.rental_backfill_parts AS p
+    FROM rental_backfill_parts AS p
     WHERE p.row_type = 'count'
       AND p.station_code <> 'Lab - NYC - Monolith'
       AND EXISTS (
           SELECT 1
-          FROM workspace.manhattan_citibike.trip_release_status AS r
+          FROM trip_release_status AS r
           WHERE r.release_name = p.release_name AND r.ingested_at_utc IS NOT NULL
       )
     GROUP BY p.release_name, p.station_code, p.hour_utc
@@ -34,7 +37,7 @@ SELECT
     f.weather_fetched_at_utc,
     f.weather_source,
     f.model_id AS issued_model_id
-FROM workspace.manhattan_citibike.station_hour_forecasts AS f
+FROM station_hour_forecasts AS f
 JOIN gaps AS a
   ON f.station_code = a.station_code
  AND f.target_hour_utc BETWEEN
