@@ -1,127 +1,147 @@
-# Team 2: Citi Bike demand during G train closures
+# Team 2: G Train Monitor, Citi Bike demand around the G in Greenpoint
 
-This project looks at how Citi Bike trips and station availability around Greenpoint change when the G train is
-suspended, compared with normal weekends. It uses Citi Bike trips, station status, hourly weather and MTA service data.
+This folder is the production system of our DATA 622 project. Every hour it estimates how many Citi Bike trips each station near the G subway line should see if the G were running normally, records the bikes and docks on hand from the live Citi Bike feed, reads the G status from the MTA alerts feed, and publishes a monitor page with two maps, a status banner and a history chart.
 
-The folder follows the same layout as the main folder: numbered notebooks, where each stage reads what the stage before
-it wrote. `pipeline_config.py` holds the run mode, the table locations and the workspace check that every notebook uses.
+The analysis behind the model is in `notebooks/`. This folder holds what runs in production.
 
 ## Contents
 
 1. [What is in this folder](#what-is-in-this-folder)
-2. [Notebooks](#notebooks)
-3. [Run order](#run-order)
-4. [Tables each stage writes](#tables-each-stage-writes)
-5. [Raw files in the volume](#raw-files-in-the-volume)
-6. [Where the data lives](#where-the-data-lives)
-7. [Python files](#python-files)
-8. [The notebooks folder](#the-notebooks-folder)
+2. [How production runs](#how-production-runs)
+3. [Where things live](#where-things-live)
+4. [The model](#the-model)
+5. [Evaluation on unseen months](#evaluation-on-unseen-months)
+6. [Station groups](#station-groups)
+7. [Reliability](#reliability)
+8. [Running and testing locally](#running-and-testing-locally)
+9. [Changing the code](#changing-the-code)
+10. [Incident log](#incident-log)
+11. [The notebooks folder](#the-notebooks-folder)
 
 ## What is in this folder
 
 ```text
-0-citibike-trip-download.ipynb    stage 0: trip files
-0-station-export-download.ipynb   stage 0: station status and station information
-0-external-data-download.ipynb    stage 0: MTA, weather and live GBFS snapshots
-1-bronze-ingest.ipynb             stage 1: raw files into Delta tables
-2-silver-prepare.ipynb            stage 2: cleaned and hourly tables
-3-gold-study-panels.ipynb         stage 3: study panels, baselines and splits
-4-demand-analysis.ipynb           stage 4: the analysis and models
-shared-pipeline-setup.ipynb       run first by every notebook with %run
-pipeline_config.py                run mode, table names, workspace check
-study_definitions.py              study periods, closure notices, thresholds
-study_transformations.py          pandas functions behind the panels
-notebooks/                        original analysis and proposal notebooks (reference)
-.vscode/settings.json             editor settings for this folder
+1_train_live_model.ipynb      trains the live model once and saves it to models/
+2_score_live.ipynb            hourly: G status, station availability, weather, expected trips, logs
+3_monitor_page.ipynb          hourly: builds the page from the logs and publishes it to S3
+4_edge_case_tests.ipynb       hourly, first: checks the feed logic on made up inputs
+5_production_evaluation.ipynb one time: scores the live model on the October and November trip files
+production_common.py          shared settings and helpers: paths, feeds, features, G status, weather
+run_hourly.py                 local runner: tests, scorer and page in one command
+models/gbm_live_v1.txt        the LightGBM model in its own text format
+models/gbm_live_v1.json       feature list, category lists, station list and model metadata
+data/mta_g_train_stops.csv    G stops with coordinates (MTA station list)
+evaluation/                   results of 5_production_evaluation: hourly predictions and three summary tables
+notebooks/                    analysis, proposal and the original Databricks pipeline (see below)
 ```
 
-## Notebooks
+`logs/` and `site/` are created by the runs and are not tracked in Git.
 
-| Stage | Notebook | What it does |
-|---|---|---|
-| 0 | [0-citibike-trip-download](0-citibike-trip-download.ipynb) | Downloads the monthly trip zip files from the public bucket and unzips them |
-| 0 | [0-station-export-download](0-station-export-download.ipynb) | Downloads station status and station information from the main pipeline's public export |
-| 0 | [0-external-data-download](0-external-data-download.ipynb) | MTA alerts, ridership and stations, weather, and live GBFS snapshots |
-| 1 | [1-bronze-ingest](1-bronze-ingest.ipynb) | Loads the raw files into Delta tables without filtering anything |
-| 2 | [2-silver-prepare](2-silver-prepare.ipynb) | Cleans trips, builds hourly demand and station status, weather, G stops and closure windows |
-| 3 | [3-gold-study-panels](3-gold-study-panels.ipynb) | Builds the station by hour panels, baselines and the train, validation and test splits |
-| 4 | [4-demand-analysis](4-demand-analysis.ipynb) | The analysis: exploration, Poisson and LightGBM models, closure effect and evaluation |
+## How production runs
 
-[shared-pipeline-setup](shared-pipeline-setup.ipynb) is not a stage. Every notebook runs it first with `%run`.
-
-## Run order
-
-1. `0-station-export-download`
-2. `0-citibike-trip-download`
-3. `0-external-data-download` (after the station export, because the weather locations come from the station list)
-4. `1-bronze-ingest`
-5. `2-silver-prepare`
-6. `3-gold-study-panels`
-7. `4-demand-analysis`
-
-The first trip download is the slow step, about 11 GB. After that, trip months only reload when their files change. Set
-`full_refresh` to `true` in the notebook widgets to reload all of them. Stage 4 also needs `scikit-learn`, `lightgbm`,
-`scipy` and `matplotlib` on the cluster.
-
-## Tables each stage writes
-
-All tables go to the schema chosen by `run_mode` (see below).
-
-| Stage | Tables |
+| Item | Setting |
 |---|---|
-| 1 Bronze | `bronze_trips`, `bronze_trips_ingest_log`, `bronze_station_status`, `raw_station_info`, `raw_mta_live_alerts_snapshot`, and the reference file tables: `raw_mta_subway_stations`, `raw_mta_subway_alerts_2026`, `raw_mta_g_alerts_2012_2020`, `raw_mta_g_delay_incidents_monthly`, `raw_mta_g_station_hourly_ridership_2026`, `raw_greenpoint_station_weather_lookup`, `raw_greenpoint_weather_hourly_2026`, `raw_greenpoint_weather_hourly_extended` |
-| 2 Silver | `trips`, `trips_ingest_log`, `trips_station_hourly`, `station_status_hourly`, `weather_hourly`, `mta_g_stops`, `mta_g_service_events`, `greenpoint_station_g_stop_distances`, `g_service_closures_confirmed`, `g_service_closures_confirmed_pre_august`, `g_service_reduction_windows_inferred`, `silver_data_quality_checks` |
-| 3 Gold | `greenpoint_station_exposure`, `analysis_station_hour_panel`, `trip_hourly_model_stations`, `model_station_sets`, `model_station_g_stop_distances`, `mta_subway_shutdowns`, `shutdown_events`, `stations`, `analysis_station_hour_panel_extended` (the main modeling table), `baseline_accuracy_by_month`, `status_proxy_check`, `shutdown_effect_screening`, `data_quality_checks` |
+| Platform | Databricks course workspace, serverless compute |
+| Job | `team2-g-train-monitor` |
+| Schedule | every hour at 5 minutes past, New York time (`0 5 * * * ?`) |
+| Tasks | `edge_case_tests` (4_edge_case_tests), then `score_live` (2_score_live), then `build_page` (3_monitor_page) |
+| Job parameter | `publish_page = true`; interactive runs leave it `false` and upload nothing |
+| Run time | about 40 seconds for all three tasks |
+| Alerts | failure email to the job owner |
 
-Stage 4 only reads tables. It does not write any.
+If the tests fail, nothing is scored or published. The notebooks install `lightgbm` and `folium` themselves when the compute does not have them.
 
-## Raw files in the volume
+## Where things live
 
-The stage 0 notebooks fill the `datasource` folder of the `raw` volume.
+| What | Where |
+|---|---|
+| Code in production | Databricks workspace folder `Production` of the job owner (a copy of this folder) |
+| Prediction log | `logs/predictions.parquet` in that workspace folder: one row per station per scored hour |
+| G status log | `logs/g_status.csv` in that workspace folder: one row per run |
+| Page | `s3://cuny-sps-citibike-archive/contributions/team-2/monitor/index.html` |
+| Public link | https://cuny-sps-citibike-archive.s3.us-west-2.amazonaws.com/contributions/team-2/monitor/index.html |
+| AWS key | Databricks secret scope `team2-aws` (keys `aws-access-key-id`, `aws-secret-access-key`); never in a file |
 
-| File or folder | Written by | Read by |
+The public link works once the `contributions/team-2/monitor/` folder is made publicly readable.
+
+## The model
+
+A LightGBM model with a Poisson objective, the same as stage 4 of the analysis, refit without the four week baseline (`log_baseline`), because that input needs monthly trip files and cannot be built live. Every input can be built for the current hour: station, hour of day, day of week, weekend, holiday, temperature, precipitation, capacity and location.
+
+| Predictor | Test RMSE (Aug to Sep 2026) |
+|---|---|
+| Four week baseline | 2.863 |
+| LightGBM, stage 4 | 2.668 |
+| LightGBM, live | 2.626 |
+
+Trained on normal service hours from January to September 2026, with closure hours left out. On average it predicts about 5% low, mostly at the busiest hours. Saved in LightGBM's text format so it loads on any Python version.
+
+## Evaluation on unseen months
+
+`5_production_evaluation.ipynb` scores the live model on every hour of October and November 2026, two months it never saw, and compares the predictions with the actual trips. November 16 to 30 is the course production window. It is not part of the hourly job: it runs once on a PC with the two trip files downloaded (commands at the top of the notebook), and its results are saved in `evaluation/`. December trips are published in early January, so the live log from December 8 on can be scored the same way then.
+
+| Period, normal service hours | RMSE | Bias |
 |---|---|---|
-| `YYYYMM-citibike-tripdata/` (15 months, 2024-05 to 2026-10) | trip download | Bronze (`bronze_trips`) |
-| `station_status/nyc_date=.../` | station export download | Bronze (`bronze_station_status`) |
-| `station_info.parquet` | station export download | Bronze, and the weather locations in the external download |
-| `MTA_Subway_Stations_20261003.csv`, `mta_subway_alerts_2026.csv`, `mta_g_alerts_2012_2020.csv`, `mta_g_delay_incidents_monthly.csv`, `mta_g_station_hourly_ridership_2026.csv` | external download | Bronze |
-| `greenpoint_station_weather_lookup.csv`, `greenpoint_weather_hourly_2026.csv`, `greenpoint_weather_hourly_extended.csv` | external download | Bronze |
-| `mta_live_alerts_snapshot.json` | copied from `workspace.citibike` | Bronze (`raw_mta_live_alerts_snapshot`) |
-| `mta_live_alerts/`, `gbfs_station_information/`, `gbfs_station_status/`, `station_information.json`, `station_status.json` | external download | nothing yet; these start a history of the live feeds |
-| `processed/` | Bronze, Silver and Gold | staging copies used while loading tables |
+| October | 2.728 | 14.5% low |
+| November 1 to 15 | 2.466 | 12.3% low |
+| November 16 to 30 (production window) | 2.078 | 5.1% low |
+| October and November | 2.534 | 12.4% low |
+| August to September test | 2.632 | 5.6% low |
 
-## Where the data lives
+* Accuracy holds on new months, but the model runs low: October and early November drew more riders than the January to September data implies.
+* The worst day is Thanksgiving (November 26), when riding came in at 28% of the expected level; the training data has no Thanksgiving.
+* On the 8 Greenpoint closure nights (October 12 to 15 and November 2 to 5), trips near the G rose 14% relative to the comparison stations, and came out ahead on 7 of 8 nights (6 of 7 counting full nights only, since Columbus Day cuts October 12 short). That direction matches the analysis, at the edge of statistical significance.
 
-* Workspace: `https://dbc-ea9cccbd-698c.cloud.databricks.com`, ID 7474656759723868. Every notebook checks both before it
-  writes anything.
-* The `run_mode` widget decides where output goes. `dev` (the default) writes to `workspace.team2_dev` and `production`
-  writes to `workspace.team2`. Raw files go to the `raw` volume of the same schema.
-* `workspace.citibike` is read only. The only thing we take from it is the existing study files, which
-  `0-external-data-download` copies into our own volume the first time. One of them, `mta_live_alerts_snapshot.json`, is a
-  snapshot of a live MTA feed, so it cannot be downloaded again. Writing to `workspace.citibike` is blocked.
-* Trips come from the public Citi Bike bucket. Station status and station information come from
-  `s3://cuny-sps-citibike-archive/exports`, which the main pipeline's `5-weekly-training-export` fills (no credentials
-  needed). We only download 2026-08-21 to 2026-10-01, because the latest station snapshot decides which stations the
-  study uses.
-* There are no job definitions here. If you want to schedule a notebook, create the job in Databricks and set
-  `run_mode` to `production`.
+## Station groups
 
-## Python files
+| Group on the page | Stations | Definition | Role |
+|---|---|---|---|
+| Near the G | 46 | within a quarter mile of a G stop on the Greenpoint segment (Court Sq to Bedford-Nostrand Avs) | what the study is about |
+| Comparison stations | 48 | along the G, up to 0.9 miles from a stop, not next to the segment | reference group |
+| Far control stations | 59 | 3 to 9 miles away | shown for context; dropped from the analysis after a failed placebo check |
+| Shared F/G stations | 51 | within a quarter mile of the G stops shared with the F or A/C, Hoyt-Schermerhorn Sts to Church Av | availability only, no estimate |
 
-* `pipeline_config.py`: the run mode, schema names, the list of known tables, the workspace check and the helper that
-  reads a table into pandas.
-* `study_definitions.py`: the study periods (May to September 2024 and January to September 2026), the Greenpoint area,
-  the MTA closure notices and the thresholds.
-* `study_transformations.py`: the pandas functions that build the exposure tables, the panels, the baselines and the
-  weather time zone conversion.
+## Reliability
+
+* Feeds are fetched with up to 3 attempts.
+* MTA feed down or unreadable: the G status is `unknown`, the page shows a gray banner, and the run continues.
+* Weather hour missing: the nearest hour within 3 hours is used and recorded in the log (`weather_note`).
+* GBFS feeds down: the run fails, because there is nothing to show without stations.
+* The page shows a yellow warning in the reader's browser when its last update is more than 2 hours old.
+* `4_edge_case_tests` runs 21 cases (16 G status, 5 weather) before every run.
+
+## Running and testing locally
+
+Notebooks 2, 3 and 4 run on a PC with the project data. The paths at the top of `production_common.py` switch between the PC and Databricks automatically.
+
+```text
+python run_hourly.py
+```
+
+runs the tests, the scorer and the page in a Jupyter kernel named `gtm`, and writes `logs/runner.log`. Register the kernel once from the Python that has the project packages:
+
+```text
+python -m ipykernel install --user --name gtm
+```
+
+## Changing the code
+
+1. Edit and test on the PC with `run_hourly.py`.
+2. Import the changed files into the Databricks `Production` folder (the next hourly run uses them).
+3. Commit the same files here.
+
+To retrain the model, run `1_train_live_model.ipynb` on the PC and copy `models/` to Databricks and here.
+
+## Incident log
+
+| When | What happened | Fix |
+|---|---|---|
+| Dec 8, 05:05 to 08:05 | `score_live` failed with `KeyError: 'alert type'` when the MTA feed had no G alerts at all; the empty alerts table lost its column types | fixed column types; G status logic moved to `production_common.g_status` with edge case tests; hours 05:00 to 07:00 are missing from the log |
 
 ## The notebooks folder
 
-`notebooks/` holds the original work, kept for reference. These notebooks use a helper package that no longer exists, so
-they will not run as they are.
-
-| File | What it is |
-|---|---|
-| `analysis/02_citibike_demand_analysis.ipynb` and `.pdf` | The full report. Stage 4 is the runnable copy. |
-| `analysis/01_data_preparation.ipynb` and `.pdf` | The data preparation section, with the data quality results. Stages 0 to 3 replace its code. |
-| `proposal/Project ML In Production - DATA 622.ipynb` | The project proposal. |
+```text
+notebooks/analysis/   data preparation and the demand analysis behind the model (with PDFs)
+notebooks/proposal/   the project proposal
+notebooks/sandbox/    the Databricks data pipeline (stages 0 to 4); its own readme explains it
+```
