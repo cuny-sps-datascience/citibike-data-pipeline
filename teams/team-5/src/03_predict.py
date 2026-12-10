@@ -1,6 +1,6 @@
 """Predict trip starts for one issue with M3 and write DATA_ROOT/predictions/<product>/issue=YYYYMMDDHH.parquet.
 
-Rows with fc_missing = 1 get the M0 prediction and fallback = 1. The issue rows must already be in the table.
+Rows with fc_missing = 1, or with an empty rain or temperature value, get the M0 prediction and fallback = 1. The issue rows must already exist, as a live file from 11_build_live_rows.py or in the issue table.
 
   python src/03_predict.py --product dayahead --issue-time latest
   python src/03_predict.py --product nowcast --issue-time 2026-10-15T14
@@ -25,6 +25,8 @@ import tables  # noqa: E402
 
 
 def predict_issue(product: str, issue_time, tag=None) -> pd.DataFrame:
+    config.require(*[f"models/{product}/{m}/current.json" for m in ms.MODELS] if tag is None else [],
+                   step=f"03_predict ({product}); run 02_train.py first")
     boosters = {m: store.load_booster(product, m, tag) for m in ms.MODELS}
     feats = {m: ms.features(product, m) for m in ms.MODELS}
     cols = list(dict.fromkeys(sum(feats.values(), []) + ["fc_missing"]))
@@ -36,6 +38,9 @@ def predict_issue(product: str, issue_time, tag=None) -> pd.DataFrame:
     fallback = np.zeros(len(df), np.int8)
     if "fc_missing" in df:
         fallback = (df["fc_missing"].fillna(1).values > 0).astype(np.int8)
+    # M3 also reads the rain and temperature columns that M0 does not have; if any of them is empty, use M0
+    weather = [c for c in feats["M3"] if c not in feats["M0"]]
+    fallback = (fallback | df[weather].isna().any(axis=1).to_numpy()).astype(np.int8)
     out = df[["station", "hour_utc", "local_date", "issue_time_utc", "lead_h"]].copy()
     out["model"] = "M3"
     out["pred_starts"] = np.where(fallback == 1, p["M0"], p["M3"]).astype(np.float32)

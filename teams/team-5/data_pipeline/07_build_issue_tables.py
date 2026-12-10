@@ -9,10 +9,11 @@ At issue time T a row may use trips up to hour T-1, observed weather up to T, an
 Weather columns are observed up to T and forecast after it. The row for trip hour [t, t+1) has rain ending at t;
 fc_precip_in_hour and obs_rain_in_hour are the rain during the trip hour.
 
-    python data_pipeline/07_build_issue_tables.py build [--table issue|nowcast|both] [--months 2025-01 ...]
+    python data_pipeline/07_build_issue_tables.py build [--table issue|nowcast|both] [--months 2025-01 ...] [--rebuild-from 2026-10]
     python data_pipeline/07_build_issue_tables.py combine      # join the monthly parts into the two tables
 
-Months already built are skipped.
+Months already built are skipped, unless --rebuild-from YYYY-MM names a month to start rebuilding from. The weekly
+job uses that for the months that hold estimated starts (see 12_merge_estimates.py).
 """
 import argparse
 import json
@@ -109,7 +110,8 @@ def load_context():
     stt = st.set_index(st.station.astype(str)).reindex(names)
     sidx = pd.Index(names)
     starts = np.full((len(names), N2), np.nan, np.float32)
-    pf = pq.ParquetFile(config.local_path("trips", "trips_hourly.parquet"))
+    fsys, inner = config.filesystem(config.trips_path())
+    pf = pq.ParquetFile(inner, filesystem=fsys)
     for g in range(pf.num_row_groups):
         t = pf.read_row_group(g, columns=["station", "hour_utc", "starts"])
         d = pc.dictionary_encode(t["station"].cast(pa.string())).combine_chunks()
@@ -124,6 +126,12 @@ def load_context():
     q = pivot_obs(config.local_path("qpe", "qpe_hourly.parquet"), "precip_mm", cells)
     temp = pivot_obs(config.local_path("weather", "temperature_hourly.parquet"), "temp_c", cells)
     log(f"observed weather loaded, rss {rss_gb():.2f} GB")
+    return make_context(names, stt, cells, starts, ohour, q, temp)
+
+
+def make_context(names, stt, cells, starts, ohour, q, temp):
+    """Running sums, zero runs and lag source hours from a station x hour matrix of starts. starts, ohour, q and
+    temp must all be on HOURS2 (the live builder passes its own arrays here)."""
     # running sums and counts of starts per station, with and without outage hours
     v = np.isfinite(starts)
     ve = v & ~ohour[None, :]
@@ -140,7 +148,7 @@ def load_context():
     run = (c - np.maximum.accumulate(np.where(reset, c, 0), axis=1)).astype(np.int32)
     del z, reset, c, v
     src = {k: fv.local_source_index(HOURS2, k, day_ahead=False) for k in range(1, 9)}
-    ctx = dict(names=names, sidx=sidx, cell=stt.cell.values.astype(np.int64), cells=cells, starts=starts,
+    ctx = dict(names=names, sidx=pd.Index(names), cell=stt.cell.values.astype(np.int64), cells=cells, starts=starts,
                ohour=ohour, q=q, temp=temp, qs3=fv.wsum(q, 3), qs24=fv.wsum(q, 24), cs=cs, cn=cn, cse=cse,
                cne=cne, run=run, src=src)
     log(f"context ready, rss {rss_gb():.2f} GB")
@@ -255,23 +263,13 @@ def read_short(v_lo, v_hi, cells):
 
 
 def issue_month(m, ctx):
-    cols = COPY_COLS + OBS_COLS
-    t = read_fs_month(m, cols)
-    stn = t["station"].cast(pa.string()).to_numpy(zero_copy_only=False)
-    si = ctx["sidx"].get_indexer(stn)
-    assert (si >= 0).all()
-    th = hidx(t["hour_utc"].to_numpy())
-    ldate = t["local_date"].to_numpy().astype("datetime64[D]")
-    T = hidx(ldate.astype("datetime64[h]"))            # 00 UTC on the target local date
-    lead = th - T
-    assert lead.min() >= 4 and lead.max() <= 28, (lead.min(), lead.max())
-    D = {"station": stn, "hour_utc": t["hour_utc"].to_numpy(), "issue_time_utc": HOURS2.values[T],
-         "lead_h": lead.astype(np.int8)}
-    for c in COPY_COLS:
-        D[c] = t[c].to_numpy(zero_copy_only=False)
-    for c in OBS_COLS:
-        D["obs_" + c] = t[c].to_numpy(zero_copy_only=False)
-    del t
+    return issue_rows(read_fs_month(m, COPY_COLS + OBS_COLS), ctx)
+
+
+def issue_lags(D, si, th, T, ctx):
+    """Add the demand-history columns of a day-ahead row to D and return the source hour of lag24.
+    si: station position, th: target hour index, T: issue hour index (00 UTC of the target local date). Only
+    hours up to T-1 are read."""
     starts, src, oh = ctx["starts"], ctx["src"], ctx["ohour"]
     # trip lags: a source hour s can be used only if s <= T-1, otherwise take the day before
     s1 = src[1][th]
@@ -301,6 +299,28 @@ def issue_month(m, ctx):
         cnt = gather2(cn, si, j)
         D["station_mean_to_t24" + suf] = np.where(cnt > 0, sm / np.maximum(cnt, 1), np.nan).astype(np.float32)
     D["zero_run_t24"] = np.minimum(gather2(ctx["run"], si, j), fv.ZERO_RUN_CAP).astype(np.float32)
+    return src_lag
+
+
+def issue_rows(t, ctx):
+    """Day-ahead rows for the station-hours in t, a table with the COPY_COLS and OBS_COLS columns of
+    features_sample (the live builder makes the same table for hours that have not happened yet)."""
+    stn = t["station"].cast(pa.string()).to_numpy(zero_copy_only=False)
+    si = ctx["sidx"].get_indexer(stn)
+    assert (si >= 0).all()
+    th = hidx(t["hour_utc"].to_numpy())
+    ldate = t["local_date"].to_numpy().astype("datetime64[D]")
+    T = hidx(ldate.astype("datetime64[h]"))            # 00 UTC on the target local date
+    lead = th - T
+    assert lead.min() >= 4 and lead.max() <= 28, (lead.min(), lead.max())
+    D = {"station": stn, "hour_utc": t["hour_utc"].to_numpy(), "issue_time_utc": HOURS2.values[T],
+         "lead_h": lead.astype(np.int8)}
+    for c in COPY_COLS:
+        D[c] = t[c].to_numpy(zero_copy_only=False)
+    for c in OBS_COLS:
+        D["obs_" + c] = t[c].to_numpy(zero_copy_only=False)
+    del t
+    src_lag = issue_lags(D, si, th, T, ctx)
     # observed weather at the lag24 source hour
     cell = ctx["cell"][si]
     has = cell >= 0
@@ -341,7 +361,11 @@ def issue_month(m, ctx):
 
 
 def nowcast_month(m, ctx):
-    t = read_fs_month(m, ["starts", "local_date", "sample_weight", "outage_day", "has_cell"])
+    return nowcast_rows(read_fs_month(m, ["starts", "local_date", "sample_weight", "outage_day", "has_cell"]), ctx)
+
+
+def nowcast_rows(t, ctx):
+    """Nowcast rows (leads 1 to 6) for the station-hours in t, a table with the columns read above."""
     stn = t["station"].cast(pa.string()).to_numpy(zero_copy_only=False)
     si = ctx["sidx"].get_indexer(stn)
     th = hidx(t["hour_utc"].to_numpy())
@@ -411,7 +435,17 @@ def to_table(D):
     return pa.table(cols)
 
 
-def build(tables, months):
+def mark_rebuilt():
+    """The months that were built from estimates have now been rebuilt, so the next rebuild starts at the first month
+    after the last trip count (12_merge_estimates.py keeps an earlier month marked until this has run)."""
+    b = dict(config.BOUNDS)
+    b["rebuild_from"] = (pd.Timestamp(b["trips_end"]) + pd.Timedelta(hours=1)).tz_localize("UTC").tz_convert(TZ).strftime("%Y-%m")
+    config.write_bytes(config.path("trips", "series_bounds.json"), json.dumps(b, indent=1).encode())
+
+
+def build(tables, months, rebuild_from=None):
+    """Build the monthly parts. Months that already have a part are skipped, except those from rebuild_from on
+    (the weeks the trip files do not cover are estimates that change every time 12_merge_estimates.py runs)."""
     ctx = load_context()
     for name in tables:
         fn = issue_month if name == "issue" else nowcast_month
@@ -420,7 +454,7 @@ def build(tables, months):
         pdir.mkdir(parents=True, exist_ok=True)
         for m in mlist:
             fpath = pdir / f"{m}.parquet"
-            if fpath.exists():
+            if fpath.exists() and not (rebuild_from and m >= rebuild_from):
                 continue
             t0 = time.time()
             D, info = fn(m, ctx)
@@ -444,7 +478,7 @@ def combine():
         schema = None
         for f in files:
             s = pq.read_schema(f)
-            schema = s if schema is None else pa.unify_schemas([schema, s])
+            schema = s if schema is None else pa.unify_schemas([schema, s], promote_options="permissive")
         OUTDIR.mkdir(parents=True, exist_ok=True)
         tmp = OUTDIR / (fname + ".tmp")
         w = pq.ParquetWriter(tmp, schema, compression="zstd")
@@ -481,9 +515,19 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["build", "combine"])
     ap.add_argument("--table", default="both", choices=["issue", "nowcast", "both"])
     ap.add_argument("--months", nargs="*")
+    ap.add_argument("--rebuild-from", default=None,
+                    help="also rebuild months already built from this month (YYYY-MM) on, or 'auto'")
     a = ap.parse_args()
     if a.cmd == "build":
+        config.require("features/features_sample.parquet", "features/features_sample_stations.csv", "features/outage_hours.csv",
+                       "hrrr/hrrr_issue_cycle.parquet", "hrrr/hrrr_short_lead.parquet", "qpe/qpe_hourly.parquet",
+                       "weather/temperature_hourly.parquet", config.TRIPS_FILE, step="07_build_issue_tables build")
         tabs = ["issue", "nowcast"] if a.table == "both" else [a.table]
-        build(tabs, a.months or ISSUE_MONTHS)
+        rebuild = a.rebuild_from
+        if rebuild == "auto":     # the month after the last trip count, from 12_merge_estimates.py
+            rebuild = config.BOUNDS.get("rebuild_from")
+        build(tabs, a.months or ISSUE_MONTHS, rebuild)
+        if a.rebuild_from == "auto" and rebuild and "trips_end" in config.BOUNDS and a.table == "both" and not a.months:
+            mark_rebuilt()
     else:
         combine()

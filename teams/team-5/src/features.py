@@ -101,7 +101,7 @@ def local_source_index(hours_utc, k_days, day_ahead=True):
     return np.where(s >= 0, s, -1)
 
 
-def holiday_sets(start="2023-12-01", end="2027-01-31"):
+def holiday_sets(start="2023-12-01", end="2031-12-31"):
     """Return (major, minor) holiday dates. Major adds Christmas Eve, New Year's Eve and the day after
     Thanksgiving to the big federal holidays."""
     cal = USFederalHolidayCalendar()
@@ -246,13 +246,19 @@ def cell_features(raw, lo, hi):
     return f
 
 
-def load_trips(stations):
+def load_trips(stations, with_flag=False):
+    """Hourly starts and ends per station from config.TRIPS_FILE. With with_flag, also a third array that is 1
+    where the hour is an estimate from the status feed (the merged file has a starts_is_est column, the plain
+    trips file does not, so then the flag is 0 everywhere)."""
     sidx = pd.Index(stations)
     starts = np.full((len(stations), NT), np.nan, np.float32)
     ends = np.full_like(starts, np.nan)
-    pf = pq.ParquetFile(config.path("trips", "trips_hourly.parquet"))
+    flag = np.zeros(starts.shape, np.int8)
+    fs, inner = config.filesystem(config.trips_path())
+    pf = pq.ParquetFile(inner, filesystem=fs)
+    has_flag = with_flag and "starts_is_est" in pf.schema_arrow.names
     for g in range(pf.num_row_groups):
-        t = pf.read_row_group(g, columns=["station", "hour_utc", "starts", "ends"])
+        t = pf.read_row_group(g, columns=["station", "hour_utc", "starts", "ends"] + (["starts_is_est"] if has_flag else []))
         d = pc.dictionary_encode(t["station"].cast(pa.string())).combine_chunks()
         si = sidx.get_indexer(d.dictionary.to_pylist())[d.indices.to_numpy()]
         hi = hour_index(t["hour_utc"].to_numpy())
@@ -260,7 +266,9 @@ def load_trips(stations):
         for name, arr in (("starts", starts), ("ends", ends)):
             v = t[name].to_numpy(zero_copy_only=False).astype(np.float32)
             arr[si[ok], hi[ok]] = v[ok]
-    return starts, ends
+        if has_flag:
+            flag[si[ok], hi[ok]] = np.nan_to_num(t["starts_is_est"].to_numpy(zero_copy_only=False), nan=0).astype(np.int8)[ok]
+    return (starts, ends, flag) if with_flag else (starts, ends)
 
 
 def station_table(cells_df):
@@ -286,11 +294,14 @@ def station_table(cells_df):
     return st
 
 
-def outage_flags(starts, src):
-    """Return (outage_hour mask, daily table with outage_day, system starts per hour, reference median)."""
-    sys_h = np.nansum(starts, axis=0).astype(np.float64)
-    any_station = np.isfinite(starts).any(axis=0)
-    sys_h[~any_station] = np.nan
+def outage_flags(starts, src, sys_h=None):
+    """Return (outage_hour mask, daily table with outage_day, system starts per hour, reference median).
+    sys_h is the system total per hour (NaN where no station reported). By default it is summed from starts,
+    which must then hold all stations; the live builder passes it in because it only loads the sample stations."""
+    if sys_h is None:
+        sys_h = np.nansum(starts, axis=0).astype(np.float64)
+        any_station = np.isfinite(starts).any(axis=0)
+        sys_h[~any_station] = np.nan
     refs = np.stack([np.where(src[k] >= 0, sys_h[np.maximum(src[k], 0)], np.nan) for k in range(7, 57, 7)])
     nv = np.isfinite(refs).sum(0)
     with np.errstate(all="ignore"):
@@ -403,16 +414,37 @@ def f32(x):
 
 
 def month_frame(m, ctx):
-    """Feature columns for one local month as a dict of arrays."""
-    st, starts, ends, raw, tf, src = ctx["st"], ctx["starts"], ctx["ends"], ctx["raw"], ctx["tf"], ctx["src"]
-    oh = ctx["ohour"]
+    """Feature columns for one local month as a dict of arrays. One row for every station-hour with a count."""
+    starts = ctx["starts"]
     a, b = month_bounds(m)
     S = starts[:, a:b]
     si, hi = np.nonzero(np.isfinite(S))
-    th = hi + a
     del S
-    D = {"station": si.astype(np.int32), "hour_utc": HOURS.values[th],
-         "starts": starts[si, th].astype(np.int32), "ends": ends[si, th].astype(np.int32)}
+    return frame_rows(si, hi + a, ctx, a, b)
+
+
+def frame_rows(si, th, ctx, a=None, b=None):
+    """Feature columns for the station-hours (si = station position, th = hour position in HOURS) as a dict of
+    arrays. The hours do not need a count: the live builder asks for hours that have not happened yet, and then
+    starts and ends are NaN. a and b bound the hours (default: first and last row); lags only look at t-24 or
+    earlier, so the rows do not depend on them."""
+    st, starts, ends, raw, tf, src = ctx["st"], ctx["starts"], ctx["ends"], ctx["raw"], ctx["tf"], ctx["src"]
+    oh = ctx["ohour"]
+    si, th = np.asarray(si), np.asarray(th)
+    if a is None:
+        a, b = int(th.min()), int(th.max()) + 1
+    s_, e_ = starts[si, th], ends[si, th]
+    if ctx.get("float_labels") or not (np.isfinite(s_).all() and np.isfinite(e_).all()):
+        # estimated hours have no end counts and fractional starts, so the labels are floats; ends are not a
+        # model input
+        D_lab = {"starts": s_.astype(np.float32), "ends": e_.astype(np.float32)}
+        if ctx.get("float_labels"):
+            D_lab["ends"] = np.nan_to_num(e_, nan=0.0).astype(np.float32)
+    else:
+        D_lab = {"starts": s_.astype(np.int32), "ends": e_.astype(np.int32)}
+    D = {"station": si.astype(np.int32), "hour_utc": HOURS.values[th], **D_lab}
+    if ctx.get("is_est") is not None:
+        D["starts_is_est"] = ctx["is_est"][si, th].astype(np.int8)
     tfr = tf.iloc[th]
     for c in tf.columns:
         D[c] = tfr[c].values
@@ -533,6 +565,42 @@ def to_table(D, station_names):
     return pa.table(cols)
 
 
+def series_flags(starts, sys_h=None):
+    """Everything the rows need that comes from the whole demand series: time features, lag source hours, outage
+    flags and zero-start runs. starts is the station x hour matrix; sys_h is the system total per hour when starts
+    holds only some of the stations (see outage_flags)."""
+    tf = time_features(HOURS)
+    src = {k: local_source_index(HOURS, k, day_ahead=True) for k in LOCAL_LAG_DAYS}
+    i = np.arange(NT)
+    for k, s_ in src.items():
+        assert ((s_ < 0) | (i - s_ >= 24)).all(), f"local lag {k} newer than t-24"
+    ohour, day, sys_h, ref = outage_flags(starts, src, sys_h)
+    od = set(day.index[day.outage_day == 1])
+    outage_day_h = tf.local_date.isin(list(od)).values
+    run, oos, spells = zero_runs_and_oos(starts, ohour)
+    return dict(tf=tf, src=src, ohour=ohour, day=day, sys_h=sys_h, ref=ref, od=od, outage_day_h=outage_day_h,
+                run=run, oos=oos, spells=spells)
+
+
+def live_context(names, starts, sys_h, is_est=None):
+    """Context for frame_rows with only the given stations (the live builder does not load all 2,700).
+    starts is [stations, hours] on HOURS and sys_h the all-station total per hour."""
+    cells_df = pd.read_csv(config.GRID_CELLS)
+    st_all = station_table(cells_df)
+    st = st_all.set_index(st_all.station.astype(str)).reindex(names)
+    st["station"] = st.index
+    st = st.reset_index(drop=True)
+    st["cell"] = st["cell"].fillna(-1).astype(int)
+    fl = series_flags(starts, sys_h)
+    raw = load_raw_cells(cells_df.grid_id.tolist())
+    ctx = dict(st=st, starts=starts, ends=np.full_like(starts, np.nan), raw=raw, tf=fl["tf"], src=fl["src"],
+               ohour=fl["ohour"], outage_day_h=fl["outage_day_h"], run=fl["run"], oos=fl["oos"],
+               cells=cells_df.grid_id.tolist(), names=list(names))
+    if is_est is not None:
+        ctx.update(is_est=is_est, float_labels=True)
+    return ctx
+
+
 def build(months=None, write=True, sample=True):
     """Write the feature table one local month at a time and return row count and run time."""
     t_start = time.time()
@@ -544,24 +612,18 @@ def build(months=None, write=True, sample=True):
     st = station_table(cells_df)
     names = st.station.astype(str).tolist()
     log(f"stations {len(st)}")
-    starts, ends = load_trips(names)
-    log("trips loaded")
-    tf = time_features(HOURS)
-    src = {k: local_source_index(HOURS, k, day_ahead=True) for k in LOCAL_LAG_DAYS}
-    i = np.arange(NT)
-    for k, s_ in src.items():
-        assert ((s_ < 0) | (i - s_ >= 24)).all(), f"local lag {k} newer than t-24"
-    ohour, day, sys_h, ref = outage_flags(starts, src)
+    starts, ends, is_est = load_trips(names, with_flag=True)
+    log(f"trips loaded, {int(is_est.sum()):,} station-hours are estimates")
+    fl = series_flags(starts)
+    tf, src, ohour, day, sys_h, ref = fl["tf"], fl["src"], fl["ohour"], fl["day"], fl["sys_h"], fl["ref"]
+    od, outage_day_h, run, oos, spells = fl["od"], fl["outage_day_h"], fl["run"], fl["oos"], fl["spells"]
     pd.DataFrame({"hour_utc": HOURS, "local_date": tf.local_date.values, "hour_local": tf.hour_local.values,
                   "sys_starts": sys_h, "ref_median": ref, "outage_hour": ohour.astype(np.int8)}).to_csv(
         FEAT_DIR / "outage_hours.csv", index=False)
-    od = set(day.index[day.outage_day == 1])
-    outage_day_h = tf.local_date.isin(list(od)).values
     day.reset_index().to_csv(FEAT_DIR / "outage_days_all.csv", index=False)
     day[(day.outage_hours > 0) | (day.ratio < 0.3)].reset_index().to_csv(FEAT_DIR / "outage_days.csv", index=False)
     log(f"outage hours {int(ohour.sum())}, outage days {sorted(str(d.date()) for d in od)}")
 
-    run, oos, spells = zero_runs_and_oos(starts, ohour)
     sp = pd.DataFrame(spells, columns=["s", "start_idx", "end_idx", "zero_hours", "rate_before"])
     sp["station"] = st.station.values[sp.s] if len(sp) else []
     sp["start_utc"] = HOURS[sp.start_idx] if len(sp) else []
@@ -569,8 +631,14 @@ def build(months=None, write=True, sample=True):
     sp.drop(columns=["s", "start_idx", "end_idx"]).to_csv(FEAT_DIR / "dock_oos_spells.csv", index=False)
     log(f"dock_oos spells {len(sp)}, hours {int(oos.sum())}")
 
-    samp = station_sample(st, starts, tf)
-    samp.to_csv(FEAT_DIR / "features_sample_stations.csv", index=False)
+    saved = FEAT_DIR / "features_sample_stations.csv"
+    if saved.exists():
+        # keep the sample chosen the first time: months that are already built used it, and picking again would
+        # change the cold-start stations whenever a new station appears (delete the file to pick a new sample)
+        samp = pd.read_csv(saved, dtype={"station": str})
+    else:
+        samp = station_sample(st, starts, tf)
+        samp.to_csv(saved, index=False)
     chosen = np.isin(np.arange(len(st)), np.nonzero(st.station.isin(samp.station[samp.sampled]).values)[0])
     sw = samp.set_index("station").reindex(st.station)
     w_by_idx = sw.sample_weight.values.astype(np.float32)
@@ -580,6 +648,9 @@ def build(months=None, write=True, sample=True):
     raw = load_raw_cells(cells_df.grid_id.tolist())
     ctx = dict(st=st, starts=starts, ends=ends, raw=raw, tf=tf, src=src, ohour=ohour, outage_day_h=outage_day_h,
                run=run, oos=oos)
+    if is_est.any():
+        # estimated hours have fractional starts and no ends, so every month gets float labels and a flag column
+        ctx.update(is_est=is_est, float_labels=True)
     if months is None:
         last = (T1 - pd.Timedelta(hours=6)).strftime("%Y-%m")
         months = pd.period_range(T0.strftime("%Y-%m"), last, freq="M").astype(str)

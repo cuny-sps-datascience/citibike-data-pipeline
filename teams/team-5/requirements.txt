@@ -9,3 +9,5 @@ scipy>=1.18.1
 xarray>=2026.9.0
 cfgrib>=0.9.15.1
 eccodes>=2.50.1
+# tests/ (run with: python -m pytest tests)
+pytest>=8.0

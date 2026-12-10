@@ -2,12 +2,12 @@ resources:
   jobs:
     weekly_training:
       name: citibike-team5-weekly-training
-      description: Refits the day-ahead and nowcast models (M3 and the M0 fallback) on all history.
+      description: Rebuilds the demand series (true trip counts, plus estimated starts for the weeks the trip files do not cover yet), the feature and issue tables, and refits the day-ahead and nowcast models (M3 and the M0 fallback) on all history.
       tags:
         project: citibike-team5-weather
       performance_target: STANDARD
       max_concurrent_runs: 1
-      timeout_seconds: 14400
+      timeout_seconds: 21600
       schedule:
         quartz_cron_expression: "0 0 4 ? * MON"
         timezone_id: America/New_York
@@ -19,13 +19,49 @@ resources:
             dependencies:
               - lightgbm==4.7.0
       tasks:
+        - task_key: merge_estimates
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--",
+                         "data_pipeline/12_merge_estimates.py"]
+        - task_key: build_features
+          depends_on:
+            - task_key: merge_estimates
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}",
+                         "--env", "TRIPS_FILE=trips/trips_with_estimates.parquet", "--",
+                         "src/01_build_features.py", "build", "--sample-only"]
+        - task_key: build_issue_tables
+          depends_on:
+            - task_key: build_features
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}",
+                         "--env", "TRIPS_FILE=trips/trips_with_estimates.parquet", "--",
+                         "data_pipeline/07_build_issue_tables.py", "build", "--rebuild-from", "auto"]
+        - task_key: combine_issue_tables
+          depends_on:
+            - task_key: build_issue_tables
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--",
+                         "data_pipeline/07_build_issue_tables.py", "combine"]
         - task_key: train_dayahead
+          depends_on:
+            - task_key: combine_issue_tables
           environment_key: default
           spark_python_task:
             python_file: ../../src/run_task.py
             parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "NUM_THREADS=${var.num_threads}",
                          "--", "src/02_train.py", "full", "--product", "dayahead"]
         - task_key: train_nowcast
+          depends_on:
+            - task_key: combine_issue_tables
           environment_key: default
           spark_python_task:
             python_file: ../../src/run_task.py

@@ -5,7 +5,7 @@ resources:
       description: Adds the newest hourly rainfall and temperature for the 640 grid cells and fetches the latest HRRR cycles.
       tags:
         project: citibike-team5-weather
-      performance_target: STANDARD
+      performance_target: PERFORMANCE_OPTIMIZED   # four tasks run in a chain every hour; standard mode can add several minutes of startup to each
       max_concurrent_runs: 1
       timeout_seconds: 2700
       schedule:

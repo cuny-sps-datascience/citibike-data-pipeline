@@ -7,6 +7,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
+import pyarrow.parquet as pq
 
 import config
 import model_spec as ms
@@ -14,6 +15,31 @@ import model_config as P
 
 KEYS = ["station", "hour_utc", "local_date", "issue_time_utc", "lead_h"]
 FS_REL = ("features", "features_sample.parquet")
+# Rows for issues after the end of the tables are written by data_pipeline/11_build_live_rows.py, one file per
+# issue, with every column a model needs (for the nowcast that includes the columns joined from features_sample).
+LIVE_REL = ("forecast", "live")
+
+
+def live_path(product: str, issue_time) -> str:
+    return config.path(*LIVE_REL, product, f"issue={pd.Timestamp(issue_time):%Y%m%d%H}.parquet")
+
+
+def read_live(product: str, issue_time):
+    """The live rows of one issue as a DataFrame, or None if there is no such file."""
+    p = live_path(product, issue_time)
+    if not config.exists(p):
+        return None
+    fs, inner = config.filesystem(p)
+    return _to_pandas(pq.read_table(inner, filesystem=fs))
+
+
+def live_issues(product: str) -> list:
+    out = []
+    for f in config.list_files(config.path(*LIVE_REL, product)):
+        stem = f.rsplit("/", 1)[-1][:-len(".parquet")]
+        if stem.startswith("issue="):
+            out.append(pd.to_datetime(stem[len("issue="):], format="%Y%m%d%H"))
+    return out
 
 
 def dataset(*rel) -> ds.Dataset:
@@ -141,11 +167,16 @@ def load_training(product: str, feats, end, start=None, subsample: bool = True):
 
 
 def load_frame(product: str, columns, start=None, end=None, issue_time=None) -> pd.DataFrame:
-    """Rows for prediction as a DataFrame. issue_time selects one issue."""
+    """Rows for prediction as a DataFrame. issue_time selects one issue. An issue that has a live file is read
+    from it (all columns are there already); otherwise from the issue table."""
+    if issue_time is not None:
+        live = read_live(product, issue_time)
+        if live is not None:
+            return live[[c for c in dict.fromkeys(KEYS + list(columns)) if c in live]]
     nc_cols, fs_cols = _split_columns(product, columns, [])
     f = None
     if issue_time is not None:
-        f = pc.field("issue_time_utc") == pa.scalar(pd.Timestamp(issue_time).to_datetime64(), pa.timestamp("us"))
+        f = pc.field("issue_time_utc") == pa.scalar(pd.Timestamp(issue_time).to_pydatetime(), pa.timestamp("us"))
     if product == "dayahead":
         t = dataset(*ms.PRODUCTS["dayahead"]["table"]).to_table(columns=nc_cols,
                                                                  filter=_and(_date_filter(start, end), f))
@@ -158,8 +189,20 @@ def load_frame(product: str, columns, start=None, end=None, issue_time=None) -> 
 
 
 def latest_issue(product: str) -> pd.Timestamp:
-    t = dataset(*ms.PRODUCTS[product]["table"]).to_table(columns=["issue_time_utc"])
-    return pd.Timestamp(pc.max(t["issue_time_utc"]).as_py())
+    """Newest issue. When live rows exist it is the newest live issue, the one 11_build_live_rows.py just built
+    from the newest HRRR cycle. The issue tables also hold hours after the last HRRR cycle (up to the end of the
+    demand series) with no forecast; taking their newest issue would predict from empty weather."""
+    found = list(live_issues(product))
+    if found:
+        return max(found)
+    try:
+        t = dataset(*ms.PRODUCTS[product]["table"]).to_table(columns=["issue_time_utc"])
+        found.append(pd.Timestamp(pc.max(t["issue_time_utc"]).as_py()))
+    except (FileNotFoundError, OSError, pa.ArrowInvalid):
+        pass
+    if not found:
+        raise SystemExit(f"no {product} issues yet: no table and no live rows")
+    return max(found)
 
 
 def latest_date(product: str) -> pd.Timestamp:

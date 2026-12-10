@@ -305,6 +305,13 @@ def parse():
     return ap.parse_args()
 
 
+def unpublished(arr):
+    """True for a cycle with no temperature and no rain anywhere: NOAA had not published it when the day file was
+    written (the hourly refresh rewrites today's file, so it fills in later). Leaving it out of the tables keeps
+    the newest issue a real forecast."""
+    return bool(np.isnan(arr[:, :, :2]).all())
+
+
 def assemble(a):
     import pandas as pd
     import pyarrow as pa
@@ -313,7 +320,10 @@ def assemble(a):
     OUT.mkdir(parents=True, exist_ok=True)
     plan = day_plan(a)
     p1s, p1e = pd.Timestamp(a.plan1_start), pd.Timestamp(a.plan1_end)
-    p2s, p2e = pd.Timestamp(a.plan2_start), pd.Timestamp(a.plan2_end) + pd.Timedelta(hours=23)
+    # Cycles of the last day reach up to 6 hours into the next one (23Z + 6 h = 05Z), and a forecast hour belongs
+    # to its cycle, not to the day it is valid on. Cutting at 23:00 of the last day would drop the later leads of
+    # every evening cycle, so the cut leaves room for them.
+    p2s, p2e = pd.Timestamp(a.plan2_start), pd.Timestamp(a.plan2_end) + pd.Timedelta(hours=29)
     cat = pd.CategoricalDtype(names)
     gid = pd.Categorical(names, dtype=cat)
 
@@ -337,6 +347,8 @@ def assemble(a):
 
     w1 = w2 = None
     rows1 = rows2 = 0
+    for name in ('hrrr_issue_cycle.parquet', 'hrrr_short_lead.parquet'):
+        (OUT / (name + '.tmp')).unlink(missing_ok=True)       # left over from a run that stopped half way
     buf2 = []
     for d, _ in plan:
         p = DAYS / f'{d:%Y%m%d}.npz'
@@ -344,17 +356,17 @@ def assemble(a):
             print('no day file', p.name)
             continue
         z = np.load(p)
-        if 'c00' in z and p1s <= pd.Timestamp(d) <= p1e:
+        if 'c00' in z and p1s <= pd.Timestamp(d) <= p1e and not unpublished(z['c00']):
             fh = z['c00_fh']
             sel = (fh >= 1) & (fh <= 30)
             df = frame(d, fh[sel], z['c00'][sel])
             t = pa.Table.from_pandas(df, preserve_index=False)
-            w1 = w1 or pq.ParquetWriter(OUT / 'hrrr_issue_cycle.parquet', t.schema, compression='zstd')
+            w1 = w1 or pq.ParquetWriter(OUT / 'hrrr_issue_cycle.parquet.tmp', t.schema, compression='zstd')
             w1.write_table(t); rows1 += len(df)
         parts = []
         for hh in range(24):
             k = f'c{hh:02d}'
-            if k not in z:
+            if k not in z or unpublished(z[k]):
                 continue
             fh = z[k + '_fh']
             sel = fh <= 6
@@ -367,16 +379,21 @@ def assemble(a):
         if sum(len(b) for b in buf2) > 3_000_000:
             df = pd.concat(buf2, ignore_index=True); buf2 = []
             t = pa.Table.from_pandas(df, preserve_index=False)
-            w2 = w2 or pq.ParquetWriter(OUT / 'hrrr_short_lead.parquet', t.schema, compression='zstd')
+            w2 = w2 or pq.ParquetWriter(OUT / 'hrrr_short_lead.parquet.tmp', t.schema, compression='zstd')
             w2.write_table(t); rows2 += len(df)
     if buf2:
         df = pd.concat(buf2, ignore_index=True)
         t = pa.Table.from_pandas(df, preserve_index=False)
-        w2 = w2 or pq.ParquetWriter(OUT / 'hrrr_short_lead.parquet', t.schema, compression='zstd')
+        w2 = w2 or pq.ParquetWriter(OUT / 'hrrr_short_lead.parquet.tmp', t.schema, compression='zstd')
         w2.write_table(t); rows2 += len(df)
     for w in (w1, w2):
         if w:
             w.close()
+    # the tables are written under a temporary name and renamed when complete, so a job reading them at the same
+    # moment (the weekly training reads both) sees the old file or the new one, never half of one
+    for name in ('hrrr_issue_cycle.parquet', 'hrrr_short_lead.parquet'):
+        if (OUT / (name + '.tmp')).exists():
+            os.replace(OUT / (name + '.tmp'), OUT / name)
     print(f'hrrr_issue_cycle rows {rows1}; hrrr_short_lead rows {rows2}')
     notes = []
     for d, _ in plan:
@@ -389,12 +406,29 @@ def assemble(a):
 
 def main():
     a = parse()
+    if a.latest:
+        config.require('hrrr/hrrr_issue_cycle.parquet', 'hrrr/hrrr_short_lead.parquet', step='06_fetch_hrrr --latest')
     full_range = (a.plan1_start, a.plan2_start)
     if a.latest:
         today = datetime.now(timezone.utc).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+        # The tables are rebuilt from every day file, so a cache that is missing old days would shrink them.
+        first = datetime.strptime(min(full_range), '%Y-%m-%d')
+        gone = [first + timedelta(days=k) for k in range((today - timedelta(days=15) - first).days + 1)]
+        gone = [d for d in gone if not (DAYS / f'{d:%Y%m%d}.npz').exists()]
+        if len(gone) > 3:
+            raise SystemExit(f'{len(gone)} older day files are missing from {DAYS} (first: {gone[0]:%Y-%m-%d}). '
+                             f'Copy the cache folder into DATA_ROOT, or fetch the history with 06_fetch_hrrr.py first; '
+                             f'rebuilding from this would cut the HRRR tables down.')
+        # Refetch yesterday and today, and fill any day missing from the last two weeks (a refresh that was down for a while).
+        start = today - timedelta(days=1)
+        for k in range(15, 1, -1):
+            d = today - timedelta(days=k)
+            if not (DAYS / f'{d:%Y%m%d}.npz').exists():
+                start = d
+                break
         for d in (today - timedelta(days=1), today):
             (DAYS / f'{d:%Y%m%d}.npz').unlink(missing_ok=True)
-        a.plan1_start = a.plan2_start = f'{today - timedelta(days=1):%Y-%m-%d}'
+        a.plan1_start = a.plan2_start = f'{start:%Y-%m-%d}'
         a.plan1_end = a.plan2_end = f'{today:%Y-%m-%d}'
     if a.assemble:
         return assemble(a)
@@ -414,7 +448,7 @@ def main():
     g = np.load(GRID)
     near, nb = g['near'], nb_index(g['nb'])
     total, done, t0 = 0, 0, time.time()
-    with ProcessPoolExecutor(a.workers) as ex, open(CACHE / 'fetch_progress.log', 'a') as log:
+    with ProcessPoolExecutor(a.workers) as ex, open(CACHE / 'fetch_progress.log', 'w') as log:
         futs = []
         it = iter(todo)
         for _ in range(a.workers * 2):

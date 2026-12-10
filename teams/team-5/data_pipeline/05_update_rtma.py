@@ -156,12 +156,16 @@ def assemble(first, last, vars_):
     df = pd.concat(frames, ignore_index=True)
     df["grid_id"] = df["grid_id"].astype("category")
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(OUT, index=False)
+    tmp = OUT.with_name(OUT.name + ".tmp")      # renamed when complete, so a reader never sees half a file
+    df.to_parquet(tmp, index=False)
+    os.replace(tmp, OUT)
     print(f"wrote {OUT} rows={len(df)}")
 
 
 def main():
     a = parse_args()
+    if a.refresh_days:
+        config.require("weather/temperature_hourly.parquet", step="05_update_rtma (hourly refresh)")
     vars_ = a.vars.split(",")
     first = datetime.strptime(a.start, "%Y-%m-%d")
     last = datetime.strptime(a.end, "%Y-%m-%d") if a.end else datetime.now(timezone.utc).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
@@ -171,6 +175,9 @@ def main():
         (DAYS / f"{d:%Y%m%d}.npz").unlink(missing_ok=True)
     todo = [d for d in days if not (DAYS / f"{d:%Y%m%d}.npz").exists()]
     print(f"{len(days)} days, {len(todo)} to fetch, vars={vars_}")
+    if a.refresh_days and len(todo) > a.refresh_days + 14:
+        raise SystemExit(f"{len(todo)} day files are missing from {DAYS}; an hourly refresh should only need the last few. "
+                         f"Copy the cache folder into DATA_ROOT, or run this script without --refresh-days to fetch the history.")
     if a.dry_run:
         print("dry run: would fetch", todo[:1], "...", todo[-1:])
         return

@@ -5,7 +5,7 @@ forecast/issue_time_table.parquet. nowcast: issued hourly, leads 1 to 6, forecas
 to features/features_sample.parquet.
 
 M3 uses calendar, station and demand-history features plus rain and temperature (observed up to the issue time,
-HRRR forecast after it). M0 is the same without weather and is used only where the forecast is missing.
+HRRR forecast after it). M0 is the same without weather and is used only where the forecast, or an observed rain or temperature value, is missing.
 """
 import features as fv
 

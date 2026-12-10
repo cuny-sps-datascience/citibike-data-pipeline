@@ -46,6 +46,21 @@ def download(month, dest, tries=5):
             time.sleep(5 * 2 ** i)
 
 
+def latest_published_month():
+    """The newest month whose trip file is online: try last month, then the three before it."""
+    m = pd.Timestamp.now().to_period("M")
+    for back in range(1, 5):
+        month = (m - back).strftime("%Y%m")
+        try:
+            req = urllib.request.Request(URL.format(month=month), method="HEAD",
+                                         headers={"User-Agent": "static-data-script/1.0"})
+            urllib.request.urlopen(req, timeout=60).close()
+            return (m - back).strftime("%Y-%m")
+        except Exception:
+            continue
+    raise SystemExit("no trip file found for the last four months")
+
+
 def norm_id(s):
     return s.astype("string").str.strip()
 
@@ -214,11 +229,19 @@ def assemble(first, last):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--first", default="2024-01")
-    ap.add_argument("--last", default="2026-10")
+    ap.add_argument("--last", default="2026-10", help="last month, YYYY-MM, or 'latest' (newest published month)")
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--require-existing", action="store_true",
+                    help="stop if the earlier months are not there, instead of downloading them all again (monthly job)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--skip-assemble", action="store_true")
     a = ap.parse_args()
+    if a.require_existing:
+        config.require("trips/trips_hourly.parquet", "reference/stations.parquet", "raw/trips_monthly/202401.parquet",
+                       step="04_build_trips (adding the newest month)")
+    if a.last == "latest":
+        a.last = latest_published_month()
+        print("latest published month:", a.last, flush=True)
     MONTHLY.mkdir(parents=True, exist_ok=True)
     config.local_path("reference").mkdir(parents=True, exist_ok=True)
     ms = pd.period_range(a.first, a.last, freq="M").strftime("%Y%m")

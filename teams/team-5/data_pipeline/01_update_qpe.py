@@ -68,9 +68,12 @@ def read_table(path):
 
 def write_rows(path, header, rows, new):
     if rows and path.exists() and min(new) > max(rows):
-        with open(path, "a") as f:
-            f.write("\n".join(new[k] for k in sorted(new)) + "\n")
-        return
+        try:
+            with open(path, "a") as f:
+                f.write("\n".join(new[k] for k in sorted(new)) + "\n")
+            return
+        except OSError:
+            pass      # Unity Catalog volumes do not allow appends; rewrite the file below instead
     merged = {**rows, **new}
     tmp = path.with_suffix(".csv.tmp")
     tmp.write_text(header + "\n" + "\n".join(merged[k] for k in sorted(merged)) + "\n")
@@ -165,6 +168,9 @@ def update(a, csv_path, header, rows):
 
 def main():
     a = parse_args()
+    if not a.start and not a.csv:
+        # an incremental run adds to the existing file; without it the run would start a new one
+        config.require("raw/rainfall.csv", step="01_update_qpe (adding new hours; pass --start to build the file)")
     csv_path = Path(a.csv) if a.csv else config.local_path("raw", "rainfall.csv")
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     header, rows = read_table(csv_path)
