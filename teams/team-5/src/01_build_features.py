@@ -1,6 +1,6 @@
 """Build the station-hour feature table in DATA_ROOT/features/ and check it.
 
-    python src/01_build_features.py build [--months 2024-01 2026-10] [--no-sample]
+    python src/01_build_features.py build [--months 2024-01 2026-10] [--no-sample] [--sample-only]
     python src/01_build_features.py check-leak    # recompute 5 random rows from trips, QPE and temperature
     python src/01_build_features.py check-dst     # check lag source hours around the DST changes
 
@@ -162,11 +162,13 @@ if __name__ == "__main__":
     ap.add_argument("what", choices=["build", "check-leak", "check-dst"])
     ap.add_argument("--months", nargs=2, default=None)
     ap.add_argument("--no-sample", action="store_true")
+    ap.add_argument("--sample-only", action="store_true",
+                    help="write only features_sample.parquet, not the per-month files for all stations (the weekly job)")
     a = ap.parse_args()
     t0 = time.time()
     if a.what == "build":
         months = None if a.months is None else pd.period_range(*a.months, freq="M").astype(str)
-        print(F.build(months=months, sample=not a.no_sample))
+        print(F.build(months=months, write=not a.sample_only, sample=not a.no_sample))
     elif a.what == "check-leak":
         check_leak()
     else:

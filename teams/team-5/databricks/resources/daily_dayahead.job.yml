@@ -2,14 +2,14 @@ resources:
   jobs:
     daily_dayahead:
       name: citibike-team5-daily-dayahead
-      description: Predicts station demand for every hour of the next local day with the weather model from the 00 UTC HRRR cycle.
+      description: Builds the rows for the 00 UTC HRRR cycle (demand lags from the estimated starts, weather from the cycle) and predicts station demand for every hour of the next local day with the weather model.
       tags:
         project: citibike-team5-weather
-      performance_target: STANDARD
+      performance_target: PERFORMANCE_OPTIMIZED   # must finish before midnight New York; standard mode can add several minutes per task
       max_concurrent_runs: 1
       timeout_seconds: 3600
       schedule:
-        quartz_cron_expression: "0 30 22 * * ?"
+        quartz_cron_expression: "0 30 23 * * ?"
         timezone_id: America/New_York
         pause_status: ${var.schedule_status}
       environments:
@@ -19,7 +19,15 @@ resources:
             dependencies:
               - lightgbm==4.7.0
       tasks:
+        - task_key: build_rows
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--",
+                         "data_pipeline/11_build_live_rows.py", "--product", "dayahead"]
         - task_key: predict_dayahead
+          depends_on:
+            - task_key: build_rows
           environment_key: default
           spark_python_task:
             python_file: ../../src/run_task.py

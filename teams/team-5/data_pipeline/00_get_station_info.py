@@ -1,22 +1,18 @@
-"""Copy the course station metadata (s3://cuny-sps-citibike-archive/exports/station_info.parquet) to
-DATA_ROOT/reference/station_info.parquet.
+"""Copy the course station metadata (config.COURSE_STATION_INFO, by default
+s3://cuny-sps-citibike-archive/exports/station_info.parquet) to DATA_ROOT/reference/station_info.parquet. The course
+file is only read.
 
   python data_pipeline/00_get_station_info.py
 """
 import sys
 from pathlib import Path
 
-from pyarrow import fs as pafs
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import config  # noqa: E402
 
-SOURCE = "cuny-sps-citibike-archive/exports/station_info.parquet"
-
-
 def main():
-    s3 = pafs.S3FileSystem(anonymous=True, region="us-west-2")
-    with s3.open_input_stream(SOURCE) as f:
+    fsys, inner = config.course_filesystem(config.COURSE_STATION_INFO)
+    with fsys.open_input_stream(inner) as f:
         data = f.read()
     out = config.path("reference", "station_info.parquet")
     config.write_bytes(out, data)

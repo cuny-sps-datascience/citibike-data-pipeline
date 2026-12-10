@@ -18,19 +18,43 @@ S3_BUCKET = os.environ.get("S3_BUCKET", "cuny-sps-citibike-archive")
 S3_PREFIX = os.environ.get("S3_PREFIX", "contributions/team-5").strip("/")
 S3_REGION = os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-west-2"))
 S3_URI = f"s3://{S3_BUCKET}/{S3_PREFIX}"
+# DATA_ROOT is meant to be S3_URI (set it, for example, to an external volume over that prefix) and
+# every key the code uses sits under it with the same relative path. The course's own files are outside
+# DATA_ROOT: read-only, and read by their full S3 address with anonymous access.
+COURSE_STATUS_EXPORT = os.environ.get("COURSE_STATUS_EXPORT", f"s3://{S3_BUCKET}/exports/station_status")
+COURSE_STATION_INFO = os.environ.get("COURSE_STATION_INFO", f"s3://{S3_BUCKET}/exports/station_info.parquet")
 
 DATA_ROOT = os.environ.get("DATA_ROOT", str(REPO_ROOT / "data")).rstrip("/")
-GRID_CELLS = os.environ.get("GRID_CELLS", str(REPO_ROOT / "data_pipeline" / "qpe_grid_cells.csv"))
-
-# Series bounds in UTC for the feature and issue-table builds. Move SERIES_END forward when new data arrive.
-SERIES_START = os.environ.get("SERIES_START", "2024-01-01 00:00")
-SERIES_END = os.environ.get("SERIES_END", "2026-11-01 03:00")
-FORECAST_END = os.environ.get("FORECAST_END", "2026-12-06 00:00")
-NUM_THREADS = int(os.environ.get("NUM_THREADS", "4"))
 
 
 def is_remote(p: str) -> bool:
     return "://" in str(p)
+
+
+GRID_CELLS = os.environ.get("GRID_CELLS", str(REPO_ROOT / "data_pipeline" / "qpe_grid_cells.csv"))
+
+# Series bounds in UTC for the feature and issue-table builds. 12_merge_estimates.py writes the bounds of the
+# merged series to DATA_ROOT/trips/series_bounds.json, and they are used when the environment does not set them.
+# Without that file the defaults below apply (the trips alone, ending 2026-10-31).
+SERIES_START = os.environ.get("SERIES_START", "2024-01-01 00:00")
+
+
+def _saved_bounds() -> dict:
+    import json
+    p = Path(DATA_ROOT, "trips", "series_bounds.json")
+    try:
+        return json.loads(p.read_text()) if not is_remote(DATA_ROOT) and p.exists() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+BOUNDS = _saved_bounds()
+SERIES_END = os.environ.get("SERIES_END", BOUNDS.get("series_end", "2026-11-01 03:00"))
+FORECAST_END = os.environ.get("FORECAST_END", BOUNDS.get("forecast_end", "2026-12-06 00:00"))
+NUM_THREADS = int(os.environ.get("NUM_THREADS", "4"))
+# Hourly demand series the feature and issue-table builds read. The weekly job points this at the file that also
+# holds the estimated starts for the weeks the trip files do not cover yet (see 12_merge_estimates.py).
+TRIPS_FILE = os.environ.get("TRIPS_FILE", "trips/trips_hourly.parquet")
 
 
 def path(*parts: str) -> str:
@@ -71,6 +95,46 @@ def filesystem(p: str):
 def makedirs(p: str) -> None:
     fs, inner = filesystem(p)
     fs.create_dir(inner, recursive=True)
+
+
+def trips_path() -> str:
+    """The hourly demand file the builds read (TRIPS_FILE under DATA_ROOT)."""
+    return path(*TRIPS_FILE.split("/"))
+
+
+def delete(p: str) -> None:
+    fs, inner = filesystem(p)
+    fs.delete_file(inner)
+
+
+def list_files(folder: str, suffix: str = ".parquet") -> list:
+    """Paths (as strings, in the form config.path gives) of the files directly inside folder."""
+    from pyarrow import fs as pafs
+    fs, inner = filesystem(folder)
+    infos = fs.get_file_info(pafs.FileSelector(inner, allow_not_found=True))
+    names = sorted(i.base_name for i in infos if i.type == pafs.FileType.File and i.base_name.endswith(suffix))
+    return [folder.rstrip("/") + "/" + n for n in names]
+
+
+def course_filesystem(uri: str):
+    """(filesystem, path inside it) for one of the course's files. An s3:// address is read anonymously,
+    anything else (a local copy for testing) as a normal path."""
+    from pyarrow import fs as pafs
+    if uri.startswith("s3://"):
+        return pafs.S3FileSystem(anonymous=True, region=S3_REGION), uri[len("s3://"):]
+    return pafs.LocalFileSystem(), str(Path(uri).resolve())
+
+
+def require(*keys: str, step: str = "this step") -> None:
+    """Stop with a clear message if files that already have to exist are not under DATA_ROOT. Keys are relative
+    paths such as "reference/station_info.parquet". Without this a step would rebuild without telling you, or fail later in a
+    confusing way when DATA_ROOT points at a new, empty place."""
+    missing = [k for k in keys if not exists(path(*k.split("/")))]
+    if missing:
+        raise SystemExit(
+            f"{step}: not found under DATA_ROOT ({DATA_ROOT}): {', '.join(missing)}\n"
+            f"DATA_ROOT should be {S3_URI} (or a copy of it). If it points somewhere new and empty, copy the "
+            f"existing files in first (see the Data section of README.md).")
 
 
 def exists(p: str) -> bool:

@@ -11,6 +11,8 @@ sync:
     - ../src
     - ../data_pipeline
 
+# The jobs use data_root, num_threads, schedule_status and course_status_export. catalog, schema, volume, s3_prefix and
+# secret_scope only record where the data lives and how a job could read S3 directly.
 variables:
   catalog:
     description: Unity Catalog catalog that holds the volume
@@ -25,14 +27,17 @@ variables:
     description: S3 location of the team's data
     default: s3://cuny-sps-citibike-archive/contributions/team-5
   data_root:
-    description: DATA_ROOT for the scripts
+    description: DATA_ROOT for the scripts. Use a path under /Volumes. An external volume over the S3 prefix puts the outputs in s3://cuny-sps-citibike-archive/contributions/team-5; a managed volume keeps them inside Databricks.
     default: /Volumes/workspace/team5_weather/transfer   # must match catalog, schema and volume
+  course_status_export:
+    description: Folder with the course's weekly status export (the nyc_date=... partitions), read by the reload step of first_run and demand_monthly. The default is the course's S3 address. If the workspace cannot read S3 directly, point it at a /Volumes path that holds a copy.
+    default: s3://cuny-sps-citibike-archive/exports/station_status
   secret_scope:
     description: Secret scope with aws_access_key_id and aws_secret_access_key, if the jobs read S3 directly
     default: team5
   schedule_status:
-    description: PAUSED or UNPAUSED for every schedule in the bundle
-    default: PAUSED
+    description: UNPAUSED (the schedules run) or PAUSED for every schedule in the bundle. Deploying with the dev target (mode development) pauses schedules whatever this says, so use the prod target to run them.
+    default: UNPAUSED
   num_threads:
     description: LightGBM threads per task
     default: "4"
@@ -47,4 +52,4 @@ targets:
     workspace:
       root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}
     variables:
-      schedule_status: PAUSED
+      schedule_status: UNPAUSED
