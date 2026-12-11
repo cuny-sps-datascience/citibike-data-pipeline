@@ -25,9 +25,8 @@ all three paths are arguments so any location works including unity catalog volu
 
 With no arguments it reads and writes the mvp/data folder next to this script. The script stops with an error on
 duplicate station ids or missing or invalid station coordinates. dist_subway_m is a straight line distance in
-metres and not accurate walking distance. Three Governors Island docks map to entrances across the water so a short
-distance there does not mean easy subway access. The script does not adjust them. They could be left empty if
-needed since the model handles missing values.
+metres and not accurate walking distance. Three Governors Island docks (4631.02, 4440.02, 4374.01) map to entrances 
+across the water  so walking to a subway from there is not applicable. The script sets them to NULL.
 """
 
 import argparse
@@ -36,6 +35,9 @@ import numpy as np
 import pandas as pd
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"      # mvp/data/
+
+# Governors Island docks: the nearest entrance is across the water so walking not applicable. Set to NULL
+NO_SUBWAY_ACCESS = ["4631.02", "4440.02", "4374.01"]   # Soissons Landing, Yankee Ferry Terminal, Picnic Point
 
 
 def haversine_m(lat1, lon1, lat2, lon2):
@@ -90,6 +92,7 @@ def main(stations_path, subway_csv, out_path):
     print("Computing nearest subway entrance per station ...")
     stations["dist_subway_m"] = [float(haversine_m(r.lat, r.lon, sub_lat, sub_lon).min())
                                  for r in stations.itertuples()]
+    stations.loc[stations.station_id.isin(NO_SUBWAY_ACCESS), "dist_subway_m"] = np.nan
     result = stations[["station_id", "dist_subway_m"]]
 
     print("\nResult:")
