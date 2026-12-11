@@ -1,0 +1,88 @@
+run_utc,hour,g_level,g_text,active_g_alerts,greenpoint_alerts,feed_updated
+2026-12-08 06:42:48.585455,2026-12-08 01:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 01:42:09
+2026-12-08 06:43:09.677197,2026-12-08 01:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 01:42:09
+2026-12-08 07:04:11.178767,2026-12-08 02:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 02:03:09
+2026-12-08 07:04:50.516755,2026-12-08 02:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 02:04:09
+2026-12-08 07:05:30.750441,2026-12-08 02:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 02:04:09
+2026-12-08 07:11:59.932629,2026-12-08 02:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 02:11:09
+2026-12-08 08:05:18.570878,2026-12-08 03:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 03:04:09
+2026-12-08 09:05:20.997192,2026-12-08 04:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 04:05:09
+2026-12-08 13:28:26.488890,2026-12-08 08:00:00,normal,Running normally,0,0,2026-12-08 08:28:10
+2026-12-08 13:39:32.480750,2026-12-08 08:00:00,normal,Running normally,0,0,2026-12-08 08:38:10
+2026-12-08 13:55:47.728833,2026-12-08 08:00:00,normal,Running normally,0,0,2026-12-08 08:54:10
+2026-12-08 14:05:25.503440,2026-12-08 09:00:00,normal,Running normally,0,0,2026-12-08 09:05:09
+2026-12-08 15:05:26.896965,2026-12-08 10:00:00,normal,Running normally,0,0,2026-12-08 10:05:09
+2026-12-08 16:05:29.670410,2026-12-08 11:00:00,normal,Running normally,0,0,2026-12-08 11:05:10
+2026-12-08 17:06:04.802673,2026-12-08 12:00:00,normal,Running normally,0,0,2026-12-08 12:05:10
+2026-12-08 18:05:26.438041,2026-12-08 13:00:00,normal,Running normally,0,0,2026-12-08 13:05:10
+2026-12-08 19:05:28.314456,2026-12-08 14:00:00,changes,No Coney Island-Stillwell Av-bound [F] from Church Av to Coney Island-Stillwell Av . Expect [G][F] delays in both directions.,1,1,2026-12-08 14:04:10
+2026-12-08 20:05:27.217255,2026-12-08 15:00:00,changes,[F][G] trains are running with delays in both directions after NYPD conducted an investigation at Bay Pkwy.,1,1,2026-12-08 15:05:09
+2026-12-08 21:05:25.096112,2026-12-08 16:00:00,changes,[F][G] trains are running with delays in both directions after NYPD conducted an investigation at Bay Pkwy.,1,1,2026-12-08 16:04:10
+2026-12-08 22:05:27.372525,2026-12-08 17:00:00,normal,Running normally,0,0,2026-12-08 17:04:10
+2026-12-08 23:05:26.379844,2026-12-08 18:00:00,normal,Running normally,0,0,2026-12-08 18:04:10
+2026-12-09 00:05:28.243191,2026-12-08 19:00:00,normal,Running normally,0,0,2026-12-08 19:04:10
+2026-12-09 01:05:24.336294,2026-12-08 20:00:00,normal,Running normally,0,0,2026-12-08 20:04:10
+2026-12-09 02:05:24.066035,2026-12-08 21:00:00,normal,Running normally,0,0,2026-12-08 21:04:10
+2026-12-09 03:05:27.367335,2026-12-08 22:00:00,normal,Running normally,0,0,2026-12-08 22:04:10
+2026-12-09 04:05:25.606499,2026-12-08 23:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-08 23:04:11
+2026-12-09 05:05:25.458398,2026-12-09,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-09 00:05:10
+2026-12-09 06:05:25.246560,2026-12-09 01:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-09 01:04:10
+2026-12-09 07:05:25.844492,2026-12-09 02:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-09 02:04:11
+2026-12-09 08:05:26.552499,2026-12-09 03:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-09 03:04:11
+2026-12-09 09:05:26.300314,2026-12-09 04:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-09 04:04:11
+2026-12-09 10:05:24.689893,2026-12-09 05:00:00,normal,Running normally,0,0,2026-12-09 05:04:11
+2026-12-09 11:05:26.416732,2026-12-09 06:00:00,normal,Running normally,0,0,2026-12-09 06:04:11
+2026-12-09 12:05:25.146899,2026-12-09 07:00:00,normal,Running normally,0,0,2026-12-09 07:04:11
+2026-12-09 13:05:26.598142,2026-12-09 08:00:00,normal,Running normally,0,0,2026-12-09 08:04:11
+2026-12-09 14:05:24.659766,2026-12-09 09:00:00,normal,Running normally,0,0,2026-12-09 09:04:11
+2026-12-09 15:05:26.642915,2026-12-09 10:00:00,normal,Running normally,0,0,2026-12-09 10:04:23
+2026-12-09 16:05:25.810069,2026-12-09 11:00:00,normal,Running normally,0,0,2026-12-09 11:04:23
+2026-12-09 17:05:28.175588,2026-12-09 12:00:00,normal,Running normally,0,0,2026-12-09 12:04:50
+2026-12-09 18:05:27.663824,2026-12-09 13:00:00,normal,Running normally,0,0,2026-12-09 13:03:50
+2026-12-09 19:05:23.892198,2026-12-09 14:00:00,normal,Running normally,0,0,2026-12-09 14:03:50
+2026-12-09 20:05:28.100595,2026-12-09 15:00:00,normal,Running normally,0,0,2026-12-09 15:04:50
+2026-12-09 21:05:27.196717,2026-12-09 16:00:00,normal,Running normally,0,0,2026-12-09 16:03:50
+2026-12-09 22:05:26.293668,2026-12-09 17:00:00,normal,Running normally,0,0,2026-12-09 17:04:50
+2026-12-09 23:05:26.520882,2026-12-09 18:00:00,normal,Running normally,0,0,2026-12-09 18:04:50
+2026-12-10 00:05:26.869027,2026-12-09 19:00:00,normal,Running normally,0,0,2026-12-09 19:03:50
+2026-12-10 01:05:25.366497,2026-12-09 20:00:00,normal,Running normally,0,0,2026-12-09 20:04:50
+2026-12-10 02:05:27.222373,2026-12-09 21:00:00,normal,Running normally,0,0,2026-12-09 21:04:50
+2026-12-10 03:05:27.623580,2026-12-09 22:00:00,normal,Running normally,0,0,2026-12-09 22:03:51
+2026-12-10 04:05:28.940817,2026-12-09 23:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-09 23:04:50
+2026-12-10 05:05:28.616480,2026-12-10,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-10 00:04:51
+2026-12-10 06:05:25.384991,2026-12-10 01:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-10 01:04:51
+2026-12-10 07:05:24.867800,2026-12-10 02:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-10 02:04:50
+2026-12-10 08:05:26.755121,2026-12-10 03:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-10 03:04:51
+2026-12-10 09:05:24.130493,2026-12-10 04:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-10 04:04:51
+2026-12-10 10:05:28.173996,2026-12-10 05:00:00,normal,Running normally,0,0,2026-12-10 05:04:43
+2026-12-10 11:05:27.014316,2026-12-10 06:00:00,normal,Running normally,0,0,2026-12-10 06:04:43
+2026-12-10 12:05:25.095239,2026-12-10 07:00:00,normal,Running normally,0,0,2026-12-10 07:04:44
+2026-12-10 13:05:25.251968,2026-12-10 08:00:00,normal,Running normally,0,0,2026-12-10 08:03:44
+2026-12-10 14:05:27.033826,2026-12-10 09:00:00,normal,Running normally,0,0,2026-12-10 09:03:43
+2026-12-10 15:05:26.392183,2026-12-10 10:00:00,normal,Running normally,0,0,2026-12-10 10:04:44
+2026-12-10 16:05:27.053969,2026-12-10 11:00:00,normal,Running normally,0,0,2026-12-10 11:04:44
+2026-12-10 17:05:25.952819,2026-12-10 12:00:00,normal,Running normally,0,0,2026-12-10 12:04:44
+2026-12-10 18:05:27.469935,2026-12-10 13:00:00,normal,Running normally,0,0,2026-12-10 13:04:44
+2026-12-10 19:05:28.457866,2026-12-10 14:00:00,normal,Running normally,0,0,2026-12-10 14:04:44
+2026-12-10 20:05:25.190294,2026-12-10 15:00:00,normal,Running normally,0,0,2026-12-10 15:04:44
+2026-12-10 21:05:27.721497,2026-12-10 16:00:00,normal,Running normally,0,0,2026-12-10 16:03:44
+2026-12-10 22:05:28.344300,2026-12-10 17:00:00,normal,Running normally,0,0,2026-12-10 17:04:44
+2026-12-10 23:05:27.618711,2026-12-10 18:00:00,normal,Running normally,0,0,2026-12-10 18:04:44
+2026-12-11 00:05:26.870181,2026-12-10 19:00:00,normal,Running normally,0,0,2026-12-10 19:04:44
+2026-12-11 01:05:23.942939,2026-12-10 20:00:00,normal,Running normally,0,0,2026-12-10 20:04:44
+2026-12-11 02:05:26.176168,2026-12-10 21:00:00,normal,Running normally,0,0,2026-12-10 21:04:44
+2026-12-11 03:05:24.233491,2026-12-10 22:00:00,normal,Running normally,0,0,2026-12-10 22:03:45
+2026-12-11 04:05:26.773313,2026-12-10 23:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-10 23:04:44
+2026-12-11 05:05:27.021868,2026-12-11,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 00:04:45
+2026-12-11 05:50:21.748220,2026-12-11,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 00:48:45
+2026-12-11 05:56:56.842164,2026-12-11,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 00:56:45
+2026-12-11 06:00:10.058939,2026-12-11 01:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 00:59:44
+2026-12-11 06:05:27.304665,2026-12-11 01:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 01:04:44
+2026-12-11 06:15:59.867612,2026-12-11 01:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 01:14:45
+2026-12-11 07:05:28.244294,2026-12-11 02:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 02:04:45
+2026-12-11 08:05:25.770277,2026-12-11 03:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 03:04:44
+2026-12-11 09:05:26.559709,2026-12-11 04:00:00,normal,Running normally in Greenpoint; changes elsewhere on the G,1,0,2026-12-11 04:04:45
+2026-12-11 10:05:28.050589,2026-12-11 05:00:00,normal,Running normally,0,0,2026-12-11 05:04:45
+2026-12-11 11:05:28.532580,2026-12-11 06:00:00,normal,Running normally,0,0,2026-12-11 06:04:45
+2026-12-11 12:05:30.556666,2026-12-11 07:00:00,normal,Running normally,0,0,2026-12-11 07:04:45
+2026-12-11 13:05:29.317408,2026-12-11 08:00:00,changes,Coney Island-bound [F] and Church Ave-bound [G] trains are running express from Smith-9 Sts to Church Av.,1,1,2026-12-11 08:04:45
