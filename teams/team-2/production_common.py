@@ -37,6 +37,9 @@ else:
     PRODUCTION = PROJECT / "Production"
 MODEL_DIR  = PRODUCTION / "models"
 LOG_DIR    = PRODUCTION / "logs"
+if ON_DATABRICKS:
+    LOG_DIR = Path("/Volumes/citibike_project/team_2/monitor/logs")   # the notebook folder is erased after every run
+    os.makedirs(LOG_DIR, exist_ok=True)
 
 MODEL_VERSION = "gbm_live_v1"
 # The model is stored in LightGBM's own text format, which loads on any Python version and machine
@@ -53,7 +56,7 @@ G_STATUS_LOG   = LOG_DIR / "g_status.csv"          # one row per run
 S3_BUCKET    = "cuny-sps-citibike-archive"
 S3_REGION    = "us-west-2"
 S3_PAGE_KEY  = "contributions/team-2/monitor/index.html"
-SECRET_SCOPE = "team2-aws"
+SECRET_SCOPE = "team-2-aws"
 
 
 def ensure_packages(*packages):
