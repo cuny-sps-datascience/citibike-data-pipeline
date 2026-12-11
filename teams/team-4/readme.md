@@ -133,7 +133,7 @@ Status as of December 11, 2026. The instructor set up team 4 in the class Databr
 | Silver tables (input) | `citibike_project.citibike.silver_station_status`, `silver_station_info` |
 | Our schema (output) | `citibike_project.team_4` |
 | AWS secret scope | `team-4-aws` |
-| Publish path | `contributions/team-4/` for the map page, `contributions/team-4/public/` for our log loss chart |
+| Publish path | `contributions/team-4/public/` (map page and our log loss chart) |
 
 | Job | Tasks | Parameters |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Changes made for the class workspace (PR #128, merged into `team-4`):
 
 1. `3-gold-features-team_4` takes `status_table` and `info_table` parameters, so it can read silver from one schema and write gold to another. The defaults are still the Free Edition tables.
 2. `5-predict-stations-team_4` and `4-publish-log-loss-chart-team_4` read the AWS keys from the `team-4-aws` secret scope instead of `citibike-export`.
-3. Both publish to `contributions/team-4/` instead of `exports/live/team-4/`, and the map page shows our own chart at `contributions/team-4/public/performance.png`. The chart moved into `public/` on December 11 at the instructor's request, after he gave each team a public folder.
+3. Both publish to `contributions/team-4/public/` instead of `exports/live/team-4/`: the map page at `contributions/team-4/public/stockout-predictions.html`, showing our own chart at `contributions/team-4/public/performance.png`. Both moved into `public/` on December 11 at the instructor's request, since only each team's public folder can be opened from the web.
 
 First runs:
 
