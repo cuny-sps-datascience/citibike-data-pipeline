@@ -4,10 +4,12 @@ notebook, so every script and notebook evaluates on exactly the same rows.
 """
 from pathlib import Path
 import pandas as pd
+import warnings
 from pandas.tseries.holiday import USFederalHolidayCalendar
 
 MVP_ROOT = Path(__file__).resolve().parent.parent          # teams/team-6/mvp
 HOURLY_PATH = MVP_ROOT / "data" / "trips_6stations_hourly.parquet"
+SUBWAY_DIST_PATH = MVP_ROOT / "data" / "station_subway_dist.parquet"
 ZONE = "America/New_York"
 
 # Splits by TARGET local date (inclusive). Validation = model selection / feature experiments.
@@ -24,6 +26,8 @@ SPLITS_COMMON = {"train": ("2024-08-11", "2025-12-31"),
 
 HORIZONS = (1, 2, 3)          # target hour = origin + (h - 1)  — same convention as the 689-station panel
 FEATURES = ["station_id", "horizon", "t_hour", "t_dow", "t_month", "t_doy", "t_weekend", "t_holiday"]
+SUBWAY_FEATURES = ["dist_subway_m"]
+# To test, build the frame with with_subway=True and train with FEATURES + SUBWAY_FEATURES
 WEATHER_FEATURES = ["forecast_temperature_f", "forecast_precipitation_in", "forecast_rain_in",
                     "forecast_snowfall_in", "forecast_wind_speed_mph"]
 TARGET = "departures"
@@ -56,9 +60,29 @@ def calendar_features(frame: pd.DataFrame, target_col: str = "target_hour_utc") 
     return frame
 
 
-def build_frame(h: pd.DataFrame | None = None, splits: dict = SPLITS, horizons=HORIZONS) -> pd.DataFrame:
+def attach_subway_distance(df: pd.DataFrame, dist_path: Path = SUBWAY_DIST_PATH,
+                           strict: bool = False) -> pd.DataFrame:
+    """Left-join dist_subway_m onto df by station_id validated as many to one. Rows whose station
+    has no distance are counted and the missing station ids reported."""
+    dist = pd.read_parquet(dist_path)[["station_id", "dist_subway_m"]].astype({"station_id": str})
+    df = df.assign(station_id=df.station_id.astype(str))
+    df = df.merge(dist, on="station_id", how="left", validate="many_to_one")
+    missing = df.dist_subway_m.isna()
+    if missing.any():
+        ids = sorted(df.loc[missing, "station_id"].unique())
+        msg = (f"dist_subway_m is missing for {int(missing.sum()):,} of {len(df):,} rows "
+               f"({missing.mean():.1%}). Station IDs without a distance: {ids}")
+        if strict:
+            raise ValueError(msg)
+        warnings.warn(msg)
+    return df
+
+
+def build_frame(h: pd.DataFrame | None = None, splits: dict = SPLITS, horizons=HORIZONS,
+                with_subway: bool = False, strict_subway: bool = False) -> pd.DataFrame:
     """station x origin x horizon rows with calendar features of the TARGET hour and a split label.
-    Rows whose label is unknown (DST-ambiguous hours, stored as NaN) are dropped, never treated as zero."""
+    Rows whose label is unknown (DST-ambiguous hours, stored as NaN) are dropped, never treated as zero.
+    with_subway=True also attaches dist_subway_m"""
     if h is None:
         h = load_hourly()
     lab = h[["station_id", "hour_utc", TARGET]].rename(columns={"hour_utc": "target_hour_utc"})
@@ -70,6 +94,8 @@ def build_frame(h: pd.DataFrame | None = None, splits: dict = SPLITS, horizons=H
     df = pd.concat(rows, ignore_index=True).merge(lab, on=["station_id", "target_hour_utc"], how="inner")
     df = df[df[TARGET].notna()]
     df = calendar_features(df)
+    if with_subway:
+        df = attach_subway_distance(df, strict=strict_subway)
     df["station_id"] = df.station_id.astype(str).astype("category")
     df["split"] = None
     for name, (lo, hi) in splits.items():
