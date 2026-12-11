@@ -15,6 +15,7 @@ Question: for a station that is not stocked out right now, will it run out of bi
 * `3-gold-features-team_4.ipynb`: builds our gold tables with that feature file.
 * `4-train-treeboost-team_4.ipynb`: our version of `4-train-sklearn-FE`, which trains and registers the boosted tree models.
 * `5-predict-stations-team_4.ipynb`: scores live stations with the boosted tree models.
+* `4-publish-log-loss-chart-team_4.ipynb`: joins our live predictions with what actually happened and charts hourly log loss against the champion's training log loss.
 
 ## Data and period
 
@@ -85,7 +86,7 @@ Result: weather did not help in this window.
 
 Status as of December 1, 2026. Everything below runs in our Free Edition workspace.
 
-The production model is the instructor's geographic logistic regression from `4-train-sklearn-FE`, run unchanged. Gradient boosting and weather are still experiments and are not in production yet.
+Production started with the instructor's geographic logistic regression from `4-train-sklearn-FE`, run unchanged. Since December 2 our boosted tree models run in its place (see "Boosted tree models" below). Weather is still an experiment and is not in production.
 
 ### Models
 
@@ -123,14 +124,34 @@ The copy of the notebook on `main` pins scikit-learn 1.9.1 and pandas 3.0.6. Wit
 * The poller has not missed a run since November 28.
 * Because of the version problem, there are no live predictions between November 29 at 03:47 UTC and November 30 at 16:30 UTC.
 
-### Moving to the main workspace
+### Class workspace
 
-The instructor offered to run the prediction job in the class workspace, which is more reliable than Free Edition. For that we need:
+Status as of December 11, 2026. The instructor set up team 4 in the class Databricks workspace. Our jobs there run from the `team-4` branch on GitHub, as the service principal `team-4-sp`. Notebooks cannot be run interactively there, but tables, files, and job runs can be viewed, and SQL runs on `team-4-warehouse`.
 
-1. A team 4 schema in the class catalog and access for our team.
-2. The predict job pointed at the class silver tables through the `status_table` and `info_table` parameters, and at our schema through `schema`. The poller should not be needed there, since the class pipeline already polls every 5 minutes.
-3. The models trained there with the same notebook and settings, then promoted to `champion`.
-4. The same environment pins.
+| Item | Value |
+| --- | --- |
+| Silver tables (input) | `citibike_project.citibike.silver_station_status`, `silver_station_info` |
+| Our schema (output) | `citibike_project.team_4` |
+| AWS secret scope | `team-4-aws` |
+| Publish path | `contributions/team-4/` for the map page, `contributions/team-4/public/` for our log loss chart |
+
+| Job | Tasks | Parameters |
+| --- | --- | --- |
+| `team-4-train-dev` | `3-gold-features-team_4`, then `4-train-treeboost-team_4` | `run_mode` = production, `schema` = `citibike_project.team_4`; gold also gets `status_table` and `info_table` |
+| `team-4-dev` | `5-predict-stations-team_4` | `run_mode` = dev, `publish_page` = false |
+
+Changes made for the class workspace (PR #128, merged into `team-4`):
+
+1. `3-gold-features-team_4` takes `status_table` and `info_table` parameters, so it can read silver from one schema and write gold to another. The defaults are still the Free Edition tables.
+2. `5-predict-stations-team_4` and `4-publish-log-loss-chart-team_4` read the AWS keys from the `team-4-aws` secret scope instead of `citibike-export`.
+3. Both publish to `contributions/team-4/` instead of `exports/live/team-4/`, and the map page shows our own chart at `contributions/team-4/public/performance.png`. The chart moved into `public/` on December 11 at the instructor's request, after he gave each team a public folder.
+
+First runs:
+
+* `team-4-train-dev` succeeded on December 10 in 44 minutes and registered version 1 of `citibike_project.team_4.bike_stockout_hgb` and `dock_stockout_hgb` with the `challenger` alias.
+* `team-4-dev` succeeded on December 11 and scored all 2,519 stations for the 17:14 UTC poll with version 1 of both models, writing to `citibike_project.team_4.station_predictions_hgb_dev`.
+
+Next, the instructor reviews PR #135 (`team-4` into `main`) and runs the training job, we promote the models to `champion`, and production scoring starts in the class workspace. The Free Edition jobs keep running until then.
 
 ## Boosted tree models (team 4 pipeline)
 
@@ -164,6 +185,23 @@ The boosted trees did not beat logistic regression on log loss, even though they
 * `predict-stations-hgb` has scored all 2,519 stations every 30 minutes since December 2 at 04:30 UTC, using the same live tables as before.
 * Cost for a full day with this job is pending and will come from the instructor's system tables query.
 
+### Live performance (Free Edition, December 2 to 10)
+
+`4-publish-log-loss-chart-team_4` in dev with a 216 hour lookback, run on December 10, scored every live prediction against what actually happened in the next 30 minutes.
+
+| | Bikes | Docks |
+| --- | --- | --- |
+| Evaluated predictions | 957,019 | 973,188 |
+| Observed onset rate | 2.61% | 2.51% |
+| Base rate log loss (same window) | 0.1210 | 0.1172 |
+| Live log loss | 0.0649 | 0.0552 |
+| Improvement over base rate | 46.4% | 52.9% |
+| Improvement in cross validation | 38.2% | 46.8% |
+
+Improvement is 1 minus model log loss divided by base rate log loss. The live bike log loss is higher than in cross validation (0.0575) only because stockouts were more frequent in this window (2.6% against 1.9%), which raises every model's log loss. Compared with that harder baseline, both models did better live than in cross validation.
+
+Hourly log loss follows a daily cycle, near 0.01 overnight and about 0.10 to 0.15 for bikes during the day, because daytime is when most stockouts happen. There is no upward drift over the nine days. Consecutive predictions for a station overlap in time, so the evaluations are not independent, and the effective sample is closer to nine days of demand patterns.
+
 ## Limits
 
 * We compared several variants on the same test week, so gaps are indicative. A new weekly export would give a fresh week to confirm.
@@ -175,10 +213,9 @@ The boosted trees did not beat logistic regression on log loss, even though they
 
 ## Next steps
 
-* Set up the weekly training job: download silver, build gold features, then train and register a new challenger. Promotion to champion stays manual, after comparing it with the current version.
-* Move the prediction job to the main workspace.
+* Promote the class workspace models to `champion` after the instructor merges PR #135 and runs training, then confirm production scoring there.
 * Run the instructor's cost query for a full day of the boosted tree job.
-* Build a team 4 version of `4-publish-log-loss-chart` for the hgb models and compare live log loss with cross validation.
+* Rerun the live log loss chart when the production window closes on December 14 for the final numbers.
 * Retune the boosted trees with smaller trees, a lower learning rate, and a larger `min_samples_leaf`, and compare with logistic regression on the same folds.
 * Test weather features in the boosted tree pipeline on log loss.
 * Build a weather archive (raw, then silver) the way the station archive is built.
