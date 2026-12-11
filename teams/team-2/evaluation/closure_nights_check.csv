@@ -1,0 +1,5 @@
+group,nights,station hours,actual trips,expected trips,actual / expected
+Near the G,closure nights,2116,2807,2630.5,1.0670901166717606
+Near the G,other weeknights,6529,6643,6996.5,0.9494799511536772
+Comparison stations,closure nights,2105,2947,3066.7,0.9609613288693988
+Comparison stations,other weeknights,6421,7877,8075.7,0.9754001096388595
