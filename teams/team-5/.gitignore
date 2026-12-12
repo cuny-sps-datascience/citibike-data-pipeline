@@ -1,0 +1,29 @@
+# data and models are in S3 (see data_pipeline/README.md)
+data/
+*.parquet
+*.npy
+*.npz
+*.csv.gz
+*.txt.gz
+*.json.gz
+*.grib2
+*.grib2.gz
+*.zip
+models/
+predictions/
+cache/
+# local credentials
+.env
+.env.*
+!.env.example
+# Python and tool caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.venv*/
+.databricks/
+# rendered reports
+*.html
+*.pdf
+*_files/

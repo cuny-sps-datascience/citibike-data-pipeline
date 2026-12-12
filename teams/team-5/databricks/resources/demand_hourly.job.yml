@@ -1,0 +1,31 @@
+resources:
+  jobs:
+    demand_hourly:
+      name: citibike-team5-demand-hourly
+      description: Counts bikes taken in the last finished hour from the saved snapshots, tidies old snapshot files, and scales the counts to estimated trip starts.
+      tags:
+        project: citibike-team5-weather
+      performance_target: PERFORMANCE_OPTIMIZED   # the nowcast at :15 reads its output, so it cannot wait several minutes to start
+      max_concurrent_runs: 1
+      timeout_seconds: 900
+      schedule:
+        quartz_cron_expression: "0 5 * * * ?"
+        timezone_id: UTC
+        pause_status: ${var.schedule_status}
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+      tasks:
+        - task_key: status_to_hourly
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/09_status_to_hourly.py", "live"]
+        - task_key: apply_calibration
+          depends_on:
+            - task_key: status_to_hourly
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/10_demand_calibration.py", "apply"]

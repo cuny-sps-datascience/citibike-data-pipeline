@@ -1,0 +1,59 @@
+# Team 5 weather and Citi Bike demand jobs. The workspace comes from the CLI profile (--profile) or DATABRICKS_HOST.
+bundle:
+  name: citibike-team5-weather
+
+include:
+  - resources/*.yml
+
+# src/ and data_pipeline/ are one level up.
+sync:
+  paths:
+    - ../src
+    - ../data_pipeline
+
+# The jobs use data_root, num_threads, schedule_status and course_status_export. catalog, schema, volume, s3_prefix and
+# secret_scope only record where the data lives and how a job could read S3 directly.
+variables:
+  catalog:
+    description: Unity Catalog catalog that holds the volume
+    default: citibike_project
+  schema:
+    description: Schema for the team's volume and any tables
+    default: team_5
+  volume:
+    description: Volume over the team's S3 prefix (external) or a managed volume
+    default: transfer
+  s3_prefix:
+    description: S3 location of the team's data
+    default: s3://cuny-sps-citibike-archive/contributions/team-5
+  data_root:
+    description: DATA_ROOT for the scripts. Use a path under /Volumes. An external volume over the S3 prefix puts the outputs in s3://cuny-sps-citibike-archive/contributions/team-5; a managed volume keeps them inside Databricks.
+    default: /Volumes/citibike_project/team_5/transfer   # must match catalog, schema and volume
+  course_status_export:
+    description: Folder with the course's weekly status export (the nyc_date=... partitions), read by the reload step of first_run and demand_monthly. The default is the course's S3 address. If the workspace cannot read S3 directly, point it at a /Volumes path that holds a copy.
+    default: s3://cuny-sps-citibike-archive/exports/station_status
+  secret_scope:
+    description: Secret scope with aws_access_key_id and aws_secret_access_key, if the jobs read S3 directly
+    default: team5
+  schedule_status:
+    description: UNPAUSED (the schedules run) or PAUSED for every schedule in the bundle. Deploying with the dev target (mode development) pauses schedules whatever this says, so use the prod target to run them.
+    default: UNPAUSED
+  service_principal:
+    description: Application ID of the service principal that the prod jobs run as. It has no default, so pass it with --var service_principal=<id> when deploying with the prod target. The dev target ignores it.
+  num_threads:
+    description: LightGBM threads per task
+    default: "4"
+
+targets:
+  dev:
+    mode: development
+    default: true
+    variables:
+      service_principal: ""   # development mode runs as the deploying user
+
+  prod:
+    mode: production
+    run_as:
+      service_principal_name: ${var.service_principal}
+    variables:
+      schedule_status: UNPAUSED

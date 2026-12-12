@@ -1,0 +1,46 @@
+resources:
+  jobs:
+    weather_refresh:
+      name: citibike-team5-weather-refresh
+      description: Adds the newest hourly rainfall and temperature for the 640 grid cells and fetches the latest HRRR cycles.
+      tags:
+        project: citibike-team5-weather
+      performance_target: PERFORMANCE_OPTIMIZED   # four tasks run in a chain every hour; standard mode can add several minutes of startup to each
+      max_concurrent_runs: 1
+      timeout_seconds: 2700
+      schedule:
+        quartz_cron_expression: "0 50 * * * ?"
+        timezone_id: UTC
+        pause_status: ${var.schedule_status}
+      environments:
+        - environment_key: weather
+          spec:
+            environment_version: "2"  # version 4 crashes on eccodes
+            dependencies:
+              - xarray
+              - cfgrib
+              - eccodes
+              - scipy
+      tasks:
+        - task_key: update_qpe
+          environment_key: weather
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/01_update_qpe.py"]
+        - task_key: process_qpe
+          depends_on: [{task_key: update_qpe}]
+          environment_key: weather
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/03_process_qpe.py"]
+        - task_key: update_rtma
+          environment_key: weather
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/05_update_rtma.py",
+                         "--refresh-days", "2", "--start", "2024-01-01"]
+        - task_key: fetch_hrrr
+          environment_key: weather
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/06_fetch_hrrr.py", "--latest"]

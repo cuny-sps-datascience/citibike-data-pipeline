@@ -1,0 +1,48 @@
+resources:
+  jobs:
+    demand_monthly:
+      name: citibike-team5-demand-monthly
+      description: Adds the newest monthly trip file, reloads the course's status export, refits the scale factors that turn bikes taken into estimated starts, and redoes the estimates for the days the trip files do not cover yet.
+      tags:
+        project: citibike-team5-weather
+      performance_target: STANDARD
+      max_concurrent_runs: 1
+      timeout_seconds: 14400
+      schedule:
+        quartz_cron_expression: "0 0 6 10 * ?"
+        timezone_id: UTC
+        pause_status: ${var.schedule_status}
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+      tasks:
+        - task_key: build_trips
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--",
+                         "data_pipeline/04_build_trips.py", "--last", "latest", "--require-existing"]
+        - task_key: reload_status_export
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "COURSE_STATUS_EXPORT=${var.course_status_export}", "--",
+                         "data_pipeline/09_status_to_hourly.py", "archive", "--since-days", "70"]
+        - task_key: fit_calibration
+          depends_on:
+            - task_key: build_trips
+            - task_key: reload_status_export
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--",
+                         "data_pipeline/10_demand_calibration.py", "fit", "--latest"]
+        - task_key: redo_estimates
+          depends_on:
+            - task_key: fit_calibration
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--",
+                         "data_pipeline/10_demand_calibration.py", "apply", "--since-trips"]

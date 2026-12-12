@@ -1,0 +1,35 @@
+resources:
+  jobs:
+    hourly_nowcast:
+      name: citibike-team5-hourly-nowcast
+      description: Builds the rows for the newest HRRR cycle (demand lags from the estimated starts, weather from the cycle) and predicts station demand for the next 1 to 6 hours with the weather model.
+      tags:
+        project: citibike-team5-weather
+      performance_target: PERFORMANCE_OPTIMIZED
+      max_concurrent_runs: 1
+      timeout_seconds: 1800
+      schedule:
+        quartz_cron_expression: "0 15 * * * ?"
+        timezone_id: UTC
+        pause_status: ${var.schedule_status}
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+            dependencies:
+              - lightgbm==4.7.0
+      tasks:
+        - task_key: build_rows
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--",
+                         "data_pipeline/11_build_live_rows.py", "--product", "nowcast"]
+        - task_key: predict_nowcast
+          depends_on:
+            - task_key: build_rows
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "NUM_THREADS=${var.num_threads}",
+                         "--", "src/03_predict.py", "--product", "nowcast", "--issue-time", "latest"]

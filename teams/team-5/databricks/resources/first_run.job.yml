@@ -1,0 +1,79 @@
+resources:
+  jobs:
+    first_run:
+      name: citibike-team5-first-run
+      description: Run once by hand after the data is in DATA_ROOT. Builds the demand estimates from the course status export, then does what the weekly job does (merge, tables, full fit of both products), so the hourly and daily jobs have models and scale factors to work with. It has no schedule.
+      tags:
+        project: citibike-team5-weather
+      performance_target: STANDARD
+      max_concurrent_runs: 1
+      timeout_seconds: 43200
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+            dependencies:
+              - lightgbm==4.7.0
+      tasks:
+        - task_key: reload_status_export
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "COURSE_STATUS_EXPORT=${var.course_status_export}", "--",
+                         "data_pipeline/09_status_to_hourly.py", "archive", "--since-days", "120"]
+        - task_key: fit_calibration
+          depends_on:
+            - task_key: reload_status_export
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/10_demand_calibration.py", "fit", "--latest", "--days", "70"]
+        - task_key: estimate_starts
+          depends_on:
+            - task_key: fit_calibration
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/10_demand_calibration.py", "apply", "--since-trips"]
+        - task_key: merge_estimates
+          depends_on:
+            - task_key: estimate_starts
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/12_merge_estimates.py"]
+        - task_key: build_features
+          depends_on:
+            - task_key: merge_estimates
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "TRIPS_FILE=trips/trips_with_estimates.parquet", "--", "src/01_build_features.py", "build", "--sample-only"]
+        - task_key: build_issue_tables
+          depends_on:
+            - task_key: build_features
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "TRIPS_FILE=trips/trips_with_estimates.parquet", "--", "data_pipeline/07_build_issue_tables.py", "build", "--rebuild-from", "auto"]
+        - task_key: combine_issue_tables
+          depends_on:
+            - task_key: build_issue_tables
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--", "data_pipeline/07_build_issue_tables.py", "combine"]
+        - task_key: train_dayahead
+          depends_on:
+            - task_key: combine_issue_tables
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "NUM_THREADS=${var.num_threads}", "--", "src/02_train.py", "full", "--product", "dayahead"]
+        - task_key: train_nowcast
+          depends_on:
+            - task_key: combine_issue_tables
+          environment_key: default
+          spark_python_task:
+            python_file: ../../src/run_task.py
+            parameters: ["--repo", "${workspace.file_path}", "--env", "DATA_ROOT=${var.data_root}", "--env", "NUM_THREADS=${var.num_threads}", "--", "src/02_train.py", "full", "--product", "nowcast"]
