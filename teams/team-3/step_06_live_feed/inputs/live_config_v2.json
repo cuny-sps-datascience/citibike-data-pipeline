@@ -1,0 +1,85 @@
+{
+  "acs_table": "workspace.citibike_team3_dev.acs_station_features_500m_v1",
+  "acs_version": 1,
+  "acs_s3_key": "contributions/team-3/acs/2020-2024/station_features_500m/v1/acs_station_features_500m_v1.parquet",
+  "acs_sha256": "1920fe80131527480198f3522266a712ee2bc5ea76e5c528d4c3bd4cd698f4be",
+  "acs_rows": 2526,
+  "acs_content_sha256": "0f8a8a9105643d9cdfbc1c05172534ce6fd70569bcb2d09b282f22b05ec1219f",
+  "cohort_table": "workspace.citibike_team3_dev.cohort_v1",
+  "cohort_sha256": "3d5bf5cd0594981fb60b995a08f6c305b2927122ae1299021e413a1b35414ff3",
+  "models": {
+    "bike": "workspace.citibike_team3_dev.bike_shortage_risk",
+    "dock": "workspace.citibike_team3_dev.dock_shortage_risk"
+  },
+  "interval_minutes": 15,
+  "late_start_seconds": 300,
+  "report_age_limit_seconds": 300,
+  "warmup_tolerance_seconds": 330,
+  "horizon_minutes": 60,
+  "match_tolerance_seconds": 150,
+  "model_cache": {
+    "bike": {
+      "version": "1",
+      "path": "models/bike_v1",
+      "model_pkl_sha256": "63919b900ed3404a5c2b21935c254bcc879038433c5dda7542865724d5f0a598"
+    },
+    "dock": {
+      "version": "1",
+      "path": "models/dock_v1",
+      "model_pkl_sha256": "4586c75c3cea0c2605d38e724a918f50dfd042304bdcbf300d6107080a9f0fe2"
+    }
+  },
+  "live_schema": "workspace.citibike_team3_live",
+  "live_run_label": "live_v1",
+  "live_prefix": "contributions/team-3/pilot/v2/",
+  "test_prefix_root": "contributions/team-3/pilot/v2_test/",
+  "live_job_name": "Citi Bike Team 3 - Live 15-minute feed",
+  "daily_window_new_york": {
+    "collect_first": "06:00",
+    "score_first": "06:30",
+    "score_last": "19:15",
+    "collect_last": "20:15"
+  },
+  "daily_cap_dbu": "65",
+  "daily_reserve_dbu": "0.75",
+  "methods": [
+    "low_count_rule",
+    "logistic_regression",
+    "histogram_gradient_boosting",
+    "birth_death",
+    "hgb_july_trips",
+    "hgb_nearby_stations"
+  ],
+  "logistic_parameters": {
+    "path": "model_parameters.json",
+    "version": "development-2026-11-09"
+  },
+  "july_profiles": {
+    "glob": "Citi Bike - Neighborhood and Expanded Trip Audit - */july_trip_profiles_nyc_and_jc.parquet",
+    "nyc_archive_sha256": "9aeb4f2a1744ce4a81ab5a2bc999bb3e7794fc0a010415e64aeb80283a0c21c0",
+    "jc_archive_sha256": "13618a51bb41cb20cf88796282fc9e2355e16d41aac534eb26ade90ed0707aad"
+  },
+  "mlflow_models": {
+    "hgb_july_trips": {
+      "bike": "<hgb_july_trips bike logged model ID: set in the workspace copy>",
+      "dock": "<hgb_july_trips dock logged model ID: set in the workspace copy>",
+      "source_runs": {
+        "bike": "<hgb_july_trips bike source MLflow run ID: set in the workspace copy>",
+        "dock": "<hgb_july_trips dock source MLflow run ID: set in the workspace copy>"
+      },
+      "trained_before": "2026-09-28T04:00:00Z"
+    },
+    "hgb_nearby_stations": {
+      "bike": "<hgb_nearby_stations bike logged model ID: set in the workspace copy>",
+      "dock": "<hgb_nearby_stations dock logged model ID: set in the workspace copy>",
+      "trained_before": "2026-09-28T04:00:00Z",
+      "source_runs": {
+        "bike": "<hgb_nearby_stations bike source MLflow run ID: set in the workspace copy>",
+        "dock": "<hgb_nearby_stations dock source MLflow run ID: set in the workspace copy>"
+      }
+    }
+  },
+  "live_experiment": "citibike_team3_live",
+  "code_version": "team3-live-six-methods-v1",
+  "config_note": "Version 2: adds the nearby-station candidate models trained December 3 (setup/train_nearby_candidate). Repository copy: the MLflow model and run IDs are placeholders; the workspace copy holds the real values."
+}
