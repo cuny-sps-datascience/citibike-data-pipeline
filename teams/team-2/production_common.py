@@ -37,8 +37,13 @@ else:
     PRODUCTION = PROJECT / "Production"
 MODEL_DIR  = PRODUCTION / "models"
 LOG_DIR    = PRODUCTION / "logs"
-if ON_DATABRICKS:
-    LOG_DIR = Path("/Volumes/citibike_project/team_2/monitor/logs")   # the notebook folder is erased after every run
+# The class workspace erases the notebook folder after every run, so logs and pages live in the team volume.
+# Any other Databricks workspace (or the PC) keeps them next to the notebooks.
+CLASS_VOLUME = Path("/Volumes/citibike_project/team_2/monitor")
+IN_CLASS_WORKSPACE = ON_DATABRICKS and CLASS_VOLUME.exists()
+SITE_DIR   = CLASS_VOLUME / "site" if IN_CLASS_WORKSPACE else PRODUCTION / "site"
+if IN_CLASS_WORKSPACE:
+    LOG_DIR = CLASS_VOLUME / "logs"
     os.makedirs(LOG_DIR, exist_ok=True)
 
 MODEL_VERSION = "gbm_live_v1"
@@ -56,7 +61,8 @@ G_STATUS_LOG   = LOG_DIR / "g_status.csv"          # one row per run
 S3_BUCKET    = "cuny-sps-citibike-archive"
 S3_REGION    = "us-west-2"
 S3_PAGE_KEY  = "contributions/team-2/monitor/index.html"
-SECRET_SCOPE = "team-2-aws"
+S3_PUBLIC_DIR = "contributions/team-2/public"     # readable by anyone: the permanent address of both pages
+SECRET_SCOPE = "team-2-aws" if IN_CLASS_WORKSPACE else "team2-aws"   # the scope has a different name in each workspace
 
 
 def ensure_packages(*packages):
@@ -267,3 +273,113 @@ def set_knaflic_style():
         'figure.titleweight': 'bold',
         'font.family':        'sans-serif',
     })
+
+
+# ── Warnings page: forecast of bikes and open docks ──────────────────────────
+# Each station's bikes (or open docks) one and two hours ahead, from two signals:
+#   the current rate: net change per hour over the last two logged hours, if they are at most 3 hours apart
+#   the daily pattern: median change from this clock hour to the next hours on earlier days, using days of the
+#   same type (weekday or weekend, holidays counting as weekend) once there are at least 3 of them
+# The forecast adds the average of the signals that exist to the current count, clipped to [0, capacity].
+from pandas.tseries.holiday import USFederalHolidayCalendar
+
+MAX_RATE_GAP_HOURS = 3
+MIN_DAYS_OF_A_TYPE = 3
+_HOLIDAYS = USFederalHolidayCalendar().holidays("2025-01-01", "2030-12-31")
+
+
+def _day_type(day):
+    day = pd.Timestamp(day).normalize()
+    return "weekend" if day.dayofweek >= 5 or day in _HOLIDAYS else "weekday"
+
+
+def forecast_stock(log, latest_hour, column):
+    """Forecast `column` (num_bikes_available or num_docks_available) at +1 h and +2 h for every station
+    operating at `latest_hour`. Returns a table indexed by station_id with now, rate, pattern_1h, pattern_2h,
+    in_1h, in_2h."""
+    latest_hour = pd.Timestamp(latest_hour)
+    ops = log[log["state"] == "operating"].dropna(subset=[column])
+    ops = ops.drop_duplicates(["station_id", "hour"], keep="last")
+    now = ops[ops["hour"] == latest_hour].set_index("station_id")
+    out = pd.DataFrame(index=now.index)
+    out["now"] = now[column].astype(float)
+    capacity = now["capacity"].astype(float)
+
+    # Current rate: the latest row and the one before it, if close enough in time
+    earlier = ops[(ops["hour"] < latest_hour) & ops["station_id"].isin(now.index)]
+    previous = earlier.sort_values("hour").groupby("station_id").tail(1).set_index("station_id")
+    hours_between = (latest_hour - previous["hour"]) / pd.Timedelta(hours=1)
+    rate = (out["now"] - previous[column].astype(float)) / hours_between
+    out["rate"] = rate.where(hours_between <= MAX_RATE_GAP_HOURS)
+
+    # Daily pattern: the same clock hour on earlier days
+    wide = ops.pivot(index="hour", columns="station_id", values=column).astype(float)
+    days = sorted({h.normalize() for h in wide.index if h.normalize() < latest_hour.normalize()})
+    starts = [d + (latest_hour - latest_hour.normalize()) for d in days]
+    today_type = _day_type(latest_hour)
+    same_type = [s for s in starts if _day_type(s) == today_type]
+    use = same_type if len(same_type) >= MIN_DAYS_OF_A_TYPE else starts
+    base = wide.reindex(use)
+    for h in (1, 2):
+        ahead = wide.reindex([s + pd.Timedelta(hours=h) for s in use])
+        change = pd.DataFrame(ahead.to_numpy() - base.to_numpy(), columns=wide.columns)
+        pattern = change.median(axis=0, skipna=True)          # NaN for a station with no earlier day
+        out[f"pattern_{h}h"] = pattern.reindex(out.index)
+
+    for h in (1, 2):
+        per_hour = pd.concat([out["rate"], out[f"pattern_{h}h"] / h], axis=1).mean(axis=1, skipna=True)
+        forecast = out["now"] + h * per_hour.fillna(0)
+        out[f"in_{h}h"] = forecast.clip(lower=0).clip(upper=capacity.where(capacity > 0))
+    return out
+
+
+def bike_status(state, now, in_1h, in_2h):
+    """Stoplight for renting: empty (black) with no bikes now, red when forecast to run out within 1 hour,
+    yellow within 2 hours, green otherwise, gray when the station is not operating or has no count."""
+    if state != "operating" or pd.isna(now):
+        return "gray"
+    if now <= 0:
+        return "empty"
+    if in_1h <= 0:
+        return "red"
+    if in_2h <= 0:
+        return "yellow"
+    return "green"
+
+
+def dock_status(state, now, in_1h, in_2h):
+    """Returning a bike: full with no open docks now, filling when none are forecast within 2 hours,
+    ok otherwise, gray when the station is not operating or has no count."""
+    if state != "operating" or pd.isna(now):
+        return "gray"
+    if now <= 0:
+        return "full"
+    if in_1h <= 0 or in_2h <= 0:
+        return "filling"
+    return "ok"
+
+
+def history_note(log, station_id, latest_hour, column):
+    """How often the station was empty (bikes) or full (docks) at this clock hour on earlier days;
+    empty text when it never was or there is no earlier day."""
+    latest_hour = pd.Timestamp(latest_hour)
+    rows = log[(log["station_id"] == station_id) & (log["state"] == "operating")
+               & (log["hour"].dt.hour == latest_hour.hour) & (log["hour"] < latest_hour.normalize())]
+    rows = rows.dropna(subset=[column])
+    days, hits = len(rows), int((rows[column] <= 0).sum())
+    if days == 0 or hits == 0:
+        return ""
+    word = "empty" if column == "num_bikes_available" else "full"
+    return f"{word} at this hour on {hits} of the last {days} {'day' if days == 1 else 'days'}"
+
+
+def nearest_open_docks(latest, station_id):
+    """(name, miles) of the closest other operating station with open docks, or None."""
+    here = latest[latest["station_id"] == station_id].iloc[0]
+    others = latest[(latest["station_id"] != station_id) & (latest["state"] == "operating")
+                    & (latest["num_docks_available"] > 0)].dropna(subset=["lat", "lon"])
+    if others.empty:
+        return None
+    miles = haversine_miles(here["lat"], here["lon"], others["lat"], others["lon"])
+    best = int(np.argmin(np.asarray(miles)))
+    return str(others["name"].iloc[best]), float(np.asarray(miles)[best])
