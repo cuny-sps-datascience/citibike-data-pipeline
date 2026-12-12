@@ -1,0 +1,90 @@
+2026-12-08 00:50:01  START   hourly run
+2026-12-08 00:50:11  FAILED  2_score_live.ipynb (10 s): [32m   1691[39m         module = _compat_pickle.IMPORT_MAPPING[module] | [32m-> [39m[32m1692[39m [38;5;28;43m__import__[39;49m[43m([49m[43mmodule[49m[43m,[49m[43m [49m[43mlevel[49m[43m=[49m[32;43m0[39;49m[43m)[49m | [32m   1693[39m [38;5;28;01mif[39;00m [38;5;28mself[39m.proto >= [32m4[39m [38;5;129;01mand[39;00m [33m'[39m[33m.[39m[33m'[39m [38;5;129;01min[39;00m name: | [32m   1694[39m     dotted_path = name.split([33m'[39m[33m.[39m[33m'[39m) |  | [31mModuleNotFoundError[39m: No module named 'lightgbm'
+2026-12-08 00:50:11  STOP    run ended early
+2026-12-08 00:52:22  START   hourly run
+2026-12-08 00:52:30  OK      2_score_live.ipynb (8 s)
+2026-12-08 00:52:36  OK      3_monitor_page.ipynb (6 s)
+2026-12-08 00:52:36  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-08 00:52:36  DONE    hourly run
+2026-12-08 01:30:44  START   hourly run
+2026-12-08 01:30:51  OK      2_score_live.ipynb (7 s)
+2026-12-08 01:30:57  OK      3_monitor_page.ipynb (6 s)
+2026-12-08 01:30:57  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-08 01:30:57  DONE    hourly run
+2026-12-08 01:34:09  START   hourly run
+2026-12-08 01:34:16  OK      2_score_live.ipynb (7 s)
+2026-12-08 01:34:22  OK      3_monitor_page.ipynb (6 s)
+2026-12-08 01:34:22  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-08 01:34:22  DONE    hourly run
+2026-12-08 08:44:10  START   hourly run
+2026-12-08 08:44:20  OK      4_edge_case_tests.ipynb (10 s)
+2026-12-08 08:44:31  OK      2_score_live.ipynb (10 s)
+2026-12-08 08:44:41  OK      3_monitor_page.ipynb (10 s)
+2026-12-08 08:44:41  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-08 08:44:41  DONE    hourly run
+2026-12-10 22:48:48  START   hourly run
+2026-12-10 22:48:53  OK      4_edge_case_tests.ipynb (5 s)
+2026-12-10 22:49:01  OK      2_score_live.ipynb (7 s)
+2026-12-10 22:49:07  OK      3_monitor_page.ipynb (6 s)
+2026-12-10 22:49:07  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-10 22:49:07  DONE    hourly run
+2026-12-10 22:52:54  START   hourly run
+2026-12-10 22:52:59  OK      4_edge_case_tests.ipynb (5 s)
+2026-12-10 22:53:05  OK      2_score_live.ipynb (7 s)
+2026-12-10 22:53:11  OK      3_monitor_page.ipynb (6 s)
+2026-12-10 22:53:11  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-10 22:53:11  DONE    hourly run
+2026-12-10 23:07:18  START   hourly run
+2026-12-10 23:07:23  OK      4_edge_case_tests.ipynb (5 s)
+2026-12-10 23:07:30  OK      2_score_live.ipynb (7 s)
+2026-12-10 23:07:36  OK      3_monitor_page.ipynb (6 s)
+2026-12-10 23:07:36  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-10 23:07:36  DONE    hourly run
+2026-12-10 23:39:56  START   hourly run
+2026-12-10 23:40:04  OK      4_edge_case_tests.ipynb (9 s)
+2026-12-10 23:40:15  OK      2_score_live.ipynb (10 s)
+2026-12-10 23:40:21  OK      3_monitor_page.ipynb (7 s)
+2026-12-10 23:40:21  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-10 23:40:21  DONE    hourly run
+2026-12-10 23:54:37  START   hourly run
+2026-12-10 23:54:43  OK      4_edge_case_tests.ipynb (6 s)
+2026-12-10 23:54:50  OK      2_score_live.ipynb (7 s)
+2026-12-10 23:54:56  OK      3_monitor_page.ipynb (7 s)
+2026-12-10 23:54:56  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-10 23:54:56  DONE    hourly run
+2026-12-10 23:59:35  START   hourly run
+2026-12-10 23:59:41  OK      4_edge_case_tests.ipynb (6 s)
+2026-12-10 23:59:48  OK      2_score_live.ipynb (7 s)
+2026-12-10 23:59:55  OK      3_monitor_page.ipynb (7 s)
+2026-12-10 23:59:55  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-10 23:59:55  DONE    hourly run
+2026-12-11 00:13:50  START   hourly run
+2026-12-11 00:13:56  OK      4_edge_case_tests.ipynb (6 s)
+2026-12-11 00:14:04  OK      2_score_live.ipynb (7 s)
+2026-12-11 00:14:11  OK      3_monitor_page.ipynb (8 s)
+2026-12-11 00:14:11  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-11 00:14:11  DONE    hourly run
+2026-12-11 00:23:00  START   hourly run
+2026-12-11 00:23:06  OK      4_edge_case_tests.ipynb (6 s)
+2026-12-11 00:23:14  OK      2_score_live.ipynb (7 s)
+2026-12-11 00:23:21  OK      3_monitor_page.ipynb (8 s)
+2026-12-11 00:23:21  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-11 00:23:21  DONE    hourly run
+2026-12-11 00:32:43  START   hourly run
+2026-12-11 00:32:49  OK      4_edge_case_tests.ipynb (6 s)
+2026-12-11 00:32:57  OK      2_score_live.ipynb (7 s)
+2026-12-11 00:33:04  OK      3_monitor_page.ipynb (7 s)
+2026-12-11 00:33:04  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-11 00:33:04  DONE    hourly run
+2026-12-11 00:38:36  START   hourly run
+2026-12-11 00:38:42  OK      4_edge_case_tests.ipynb (6 s)
+2026-12-11 00:38:49  OK      2_score_live.ipynb (8 s)
+2026-12-11 00:38:57  OK      3_monitor_page.ipynb (7 s)
+2026-12-11 00:38:57  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-11 00:38:57  DONE    hourly run
+2026-12-11 00:41:05  START   hourly run
+2026-12-11 00:41:11  OK      4_edge_case_tests.ipynb (6 s)
+2026-12-11 00:41:18  OK      2_score_live.ipynb (7 s)
+2026-12-11 00:41:26  OK      3_monitor_page.ipynb (8 s)
+2026-12-11 00:41:26  SKIP    upload (GTM_S3_BUCKET not set)
+2026-12-11 00:41:26  DONE    hourly run
