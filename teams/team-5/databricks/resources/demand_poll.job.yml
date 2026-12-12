@@ -11,7 +11,7 @@ resources:
       schedule:
         quartz_cron_expression: "0 0/5 * * * ?"
         timezone_id: UTC
-        pause_status: ${var.schedule_status}
+        pause_status: PAUSED   # the course workspace archives the feed now, 09 live reads that instead
       environments:
         - environment_key: default
           spec:

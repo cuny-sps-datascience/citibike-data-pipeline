@@ -4,7 +4,7 @@ The counting rule is in src/demand.py. Output: DATA_ROOT/demand/proxy_hourly/dat
 UTC date, with station (the trip-file id), hour_utc, bikes_taken and n_intervals (how many snapshot pairs were
 counted). A station-hour with few intervals missed polls, so its count is low.
 
-live: use the snapshots saved by 08_poll_status.py for one UTC hour. The default is the last hour that is over, never the
+live: use the course workspace's archive of the status feed (config.STATUS_RAW, one json.gz file per snapshot) for one UTC hour. The default is the last hour that is over, never the
 current one, because its count would be incomplete. It reads from 15 minutes before the hour so the first pair of
 the hour is not lost.
 archive: use the course export of past days (the folder with nyc_date=... partitions, local or on S3).
@@ -22,7 +22,10 @@ has been read back and checked. live does this at the end of each run.
   python data_pipeline/09_status_to_hourly.py compact --before 2026-12-07
 """
 import argparse
+import gzip
 import io
+import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -96,6 +99,43 @@ def read_live(start, end):
     return pd.concat(parts, ignore_index=True) if parts else None
 
 
+STAMP = re.compile(r"status_(\d{8}T\d{6})Z\.json\.gz")
+
+
+def read_archive(start, end):
+    """Snapshots with start <= time < end (UTC) from the course workspace's archive, or None if there are none.
+
+    The files are STATUS_RAW/year=YYYY/month=MM/day=DD/status_<UTC time>Z.json.gz, with the stations under
+    payload.data.stations and is_installed and is_renting as 0 and 1. The time comes from the file name."""
+    fsys, base = config.course_filesystem(config.STATUS_RAW)
+    parts = []
+    for day in sorted({start.date(), (end - timedelta(seconds=1)).date()}):
+        for folder in (f"{base}/year={day:%Y}/month={day:%m}/day={day:%d}", f"{base}/year={day.year}/month={day.month}/day={day.day}"):
+            infos = fsys.get_file_info(pafs.FileSelector(folder, allow_not_found=True))
+            if infos:
+                break                          # the archive pads the numbers; the second form is only a fallback
+        for i in infos:
+            m = STAMP.match(i.base_name)
+            if not m:
+                continue
+            t = datetime.strptime(m.group(1), "%Y%m%dT%H%M%S")
+            if not start <= t < end:
+                continue
+            try:
+                with fsys.open_input_stream(i.path, compression=None) as fh:     # raw bytes, we unzip below
+                    stations = json.loads(gzip.decompress(fh.read()))["payload"]["data"]["stations"]
+                d = pd.DataFrame(stations)[["station_id", "num_bikes_available", "is_installed", "is_renting"]]
+            except Exception as e:             # one unreadable file should not lose the hour
+                print(f"skipped {i.base_name}: {e}")
+                continue
+            d["station_id"] = d["station_id"].astype(str)
+            d["is_installed"] = d["is_installed"].astype(bool)
+            d["is_renting"] = d["is_renting"].astype(bool)
+            d["fetched_at"] = pd.Timestamp(t)
+            parts.append(d)
+    return pd.concat(parts, ignore_index=True) if parts else None
+
+
 def compact_day(day):
     """Merge one UTC day's snapshot files into compacted.parquet. Returns how many small files were removed."""
     fsys, base = config.filesystem(config.path("status", "live"))
@@ -143,10 +183,11 @@ def run_live(a):
         hour = pd.Timestamp(datetime.now(timezone.utc).replace(tzinfo=None)).floor("h") - pd.Timedelta(hours=1)
     if hour + pd.Timedelta(hours=1) > pd.Timestamp(datetime.now(timezone.utc).replace(tzinfo=None)) and not a.allow_open:
         raise SystemExit(f"hour {hour} is not over yet; wait or pass --allow-open for a test")
-    raw = read_live((hour - pd.Timedelta(minutes=demand.MAX_GAP_MIN)).to_pydatetime(),
-                    (hour + pd.Timedelta(hours=1)).to_pydatetime())
+    raw = read_archive((hour - pd.Timedelta(minutes=demand.MAX_GAP_MIN)).to_pydatetime(),
+                       (hour + pd.Timedelta(hours=1)).to_pydatetime())
     if raw is None:
-        raise SystemExit(f"no live snapshots found around {hour}; is 08_poll_status.py running?")
+        raise SystemExit(f"no snapshots found around {hour} in {config.STATUS_RAW}; check STATUS_RAW and that the "
+                         f"job can read that volume")
     snaps = demand.prepare(raw)
     n_in_hour = snaps.loc[(snaps["fetched_at"] >= hour) & (snaps["fetched_at"] < hour + pd.Timedelta(hours=1)),
                           "fetched_at"].nunique()

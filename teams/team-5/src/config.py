@@ -22,6 +22,9 @@ S3_URI = f"s3://{S3_BUCKET}/{S3_PREFIX}"
 # every key the code uses sits under it with the same relative path. The course's own files are outside
 # DATA_ROOT: read-only, and read by their full S3 address with anonymous access.
 COURSE_STATUS_EXPORT = os.environ.get("COURSE_STATUS_EXPORT", f"s3://{S3_BUCKET}/exports/station_status")
+# The course workspace archives the station status feed itself. 09_status_to_hourly.py live reads the last finished
+# hour from this folder, so our own poller (08_poll_status.py) is paused.
+STATUS_RAW = os.environ.get("STATUS_RAW", "/Volumes/citibike_project/citibike/raw/station_status")
 COURSE_STATION_INFO = os.environ.get("COURSE_STATION_INFO", f"s3://{S3_BUCKET}/exports/station_info.parquet")
 
 DATA_ROOT = os.environ.get("DATA_ROOT", str(REPO_ROOT / "data")).rstrip("/")
