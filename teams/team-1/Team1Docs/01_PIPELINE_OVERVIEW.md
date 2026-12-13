@@ -29,7 +29,7 @@ All files live in `teams/team-1/` on the team-1 branch and in the Databricks `ci
 | `config.py` | Shared | Every setting: table names, 15-minute grid and horizon, split dates, sample sizes, scope switch | (settings) |
 | `citibike_lib.py` | Shared | Shared functions: feature building, station selection, priors, metrics, bootstrap, run-time logging | (functions) |
 | `00_setup` | Historical | Copies the professor's station snapshots into one standard format and checks them | `std_station_status_hist`, `std_station_info` |
-| `01_live_collector` | Live | Pulls Citi Bike's public live feed (GBFS) for every station | `live_station_status` |
+| `01_live_collector` | Live | Reads the classroom archive's 5-minute snapshots of the Citi Bike feed for every station | `live_station_status` |
 | `02_labels_features` | Historical | Picks stations with ≥ 90% data coverage; builds features at t and the empty/full outcome at t+15 | `features_labels_15m`, `mvp_stations`, `split_config` |
 | `03_train_evaluate` | Historical | Trains persistence, station-hour habit, logistic regression and gradient boosting; picks the winner on validation; registers it | `model_comparison`, models `@champion` |
 | `04_score_live` | Live | Loads the champion and forecasts every station 15 minutes ahead | `predictions` (read by DockCast) |
