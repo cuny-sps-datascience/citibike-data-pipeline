@@ -1,21 +1,23 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 01 · Live GBFS collector
-# MAGIC Fetches Citi Bike `station_status` (+ `station_information`) and appends one
-# MAGIC snapshot per station to `live_station_status`.
+# MAGIC # 01 · Live snapshot loader
+# MAGIC Reads the classroom archive's `station_status` files (saved every 5 minutes in
+# MAGIC `/Volumes/citibike_project/citibike/raw/station_status`) and appends one snapshot per station to
+# MAGIC `live_station_status`; refreshes `live_station_info` from the classroom silver table. No GBFS calls.
 # MAGIC
 # MAGIC * **Idempotent:** MERGE on `(station_id, snapshot_ts)`, so a retried or duplicated run never double-counts.
-# MAGIC * **Auditable:** raw JSON lands in the UC volume; every run writes a row to `collector_runs`, success or failure.
+# MAGIC * **Auditable:** every run writes a row to `collector_runs`, success or failure, naming the newest file read.
 # MAGIC * **Schedule:** Lakeflow Job, every 15 minutes (see RUNBOOK.md). Free Edition allows 5 concurrent job tasks.
 
 # COMMAND ----------
 
-import os, sys, json, uuid, datetime as dt
+import os, sys, json, uuid, glob, gzip, datetime as dt
 sys.path.insert(0, os.getcwd())
 import importlib, config as C, citibike_lib as L
 importlib.reload(C); importlib.reload(L)
 L.init_spark(spark)
 from pyspark.sql import functions as F
+from pyspark.sql import Window
 
 run_id = str(uuid.uuid4())
 fetched_at = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
@@ -54,21 +56,19 @@ def log_run(status, source_url=None, feed_ts=None, n_payload=None, n_inserted=No
 # COMMAND ----------
 
 try:
-    payload, url = L.fetch_json(C.GBFS_STATUS_URLS, C.HTTP_TIMEOUT_S, C.HTTP_RETRIES)
-    rows = L.parse_status_payload(payload, fetched_at, url, run_id)
-    if len(rows) < C.MIN_STATIONS_EXPECTED:
-        raise ValueError(f"Only {len(rows)} stations in payload (< {C.MIN_STATIONS_EXPECTED}); refusing to write a partial snapshot.")
-    feed_ts = rows[0][11]
+    # Read the classroom archive's latest snapshots (one file every 5 minutes) instead of calling GBFS.
+    days = [(fetched_at - dt.timedelta(days=d)).strftime("year=%Y/month=%m/day=%d") for d in (1, 0)]
+    files = sorted(p for d in days for p in glob.glob(f"{C.RAW_STATUS_PATH}/{d}/status_*.json.gz"))[-13:]
+    rows = []
+    for path in files:
+        with gzip.open(path, "rt") as f:
+            rows += L.parse_status_payload(json.load(f)["payload"], fetched_at, path, run_id)
+    if not rows:
+        raise ValueError(f"No station_status files found under {C.RAW_STATUS_PATH} for {days}.")
+    feed_ts, url = rows[-1][11], files[-1]
 except Exception as e:
     log_run("FAILED", error=repr(e))
     raise   # fail the job run so the job's failure notification fires
-
-if C.SAVE_RAW_JSON:
-    day = fetched_at.strftime("%Y-%m-%d")
-    path = f"{C.VOLUME_PATH}/gbfs/station_status/dt={day}/{fetched_at.strftime('%H%M%S')}_{run_id[:8]}.json"
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(payload, f)
 
 # COMMAND ----------
 
@@ -83,14 +83,14 @@ WHEN NOT MATCHED THEN INSERT *
 """)
 inserted = spark.table(C.T["live_status"]).count() - before
 
-# station_information changes rarely; refresh it every run (≈2k rows, cheap)
-try:
-    info_payload, _ = L.fetch_json(C.GBFS_INFO_URLS, C.HTTP_TIMEOUT_S, C.HTTP_RETRIES)
-    (spark.createDataFrame(L.parse_info_payload(info_payload, fetched_at), L.LIVE_INFO_SCHEMA)
-        .write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(C.T["live_info"]))
-except Exception as e:
-    print("station_information refresh failed (non-fatal):", repr(e))
+# station_information: latest row per station from the classroom silver table (no GBFS call)
+latest = Window.partitionBy("station_id").orderBy(F.desc("fetched_at"))
+(spark.table(C.SOURCE_INFO_TABLE)
+    .withColumn("r", F.row_number().over(latest)).where("r = 1")
+    .select("station_id", "name", "capacity", "lat", "lon", "fetched_at")
+    .write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(C.T["live_info"]))
 
-log_run("OK", url, feed_ts, len(rows), inserted)
-print(f"run {run_id}: {len(rows)} stations from {url}; feed_ts={feed_ts}; inserted={inserted} "
+n_stations = len({r[0] for r in rows})      # distinct stations across the files read
+log_run("OK", url, feed_ts, n_stations, inserted)
+print(f"run {run_id}: {n_stations} stations, {len(rows)} rows from {len(files)} files (newest {url}); feed_ts={feed_ts}; inserted={inserted} "
       f"({'duplicate feed version, nothing new' if inserted == 0 else 'new snapshot'})")

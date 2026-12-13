@@ -35,7 +35,7 @@ RUN_STARTED = time.time()
 
 # COMMAND ----------
 
-info_table = next((t for t in (C.T["live_info"], "workspace.default.live_station_info") if spark.catalog.tableExists(t)), None)
+info_table = C.T["live_info"] if spark.catalog.tableExists(C.T["live_info"]) else None
 if info_table is None:
     raise ValueError("No live_station_info table found. Run 01_live_collector once first.")
 stations = (spark.table(info_table)

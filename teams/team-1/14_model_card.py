@@ -35,7 +35,7 @@ dbutils.library.restartPython()
 
 # COMMAND ----------
 
-dbutils.widgets.dropdown("scope", "mvp", ["mvp", "full"], "Station scope")
+dbutils.widgets.dropdown("scope", "full", ["mvp", "full"], "Station scope")
 dbutils.widgets.dropdown("target", "both", ["both", "empty", "full"], "Which model(s)")
 import os, sys, json, datetime as dt
 os.environ["CITIBIKE_SCOPE"] = dbutils.widgets.get("scope")
@@ -101,7 +101,7 @@ STATE = {"empty": "no bikes available", "full": "no open docks"}
 
 def table(name):
     """A project table as pandas, or None if it doesn't exist (optional sections are skipped)."""
-    full = C.fq_out(name) if not name.startswith("workspace.") else name
+    full = name if "." in name else C.fq_out(name)
     return spark.table(full).toPandas() if spark.catalog.tableExists(full) else None
 
 def md(df, floatfmt=".4f"):

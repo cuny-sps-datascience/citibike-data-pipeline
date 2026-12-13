@@ -7,11 +7,11 @@
 # MAGIC * **Selection:** model choice and decision threshold use **validation only**. Test metrics are computed once, after selection, and reported for every candidate.
 # MAGIC * **Metrics:** PR-AUC (primary; events are rare), ROC-AUC, Brier, precision/recall/F1 at the validation-tuned threshold, reliability bins.
 # MAGIC * **Registry:** the validation winner for each target is registered in Unity Catalog with alias `champion`.
-# MAGIC * **Scope widget:** `mvp` (100 stations, live system's schema and models) or `full` (whole network, `workspace.citibike_full`, separate models). See `02`.
+# MAGIC * **Scope widget:** `full` (default, whole network) or `mvp` (original 100 stations). Outputs and models go to `citibike_project.team_1`.
 
 # COMMAND ----------
 
-dbutils.widgets.dropdown("scope", "mvp", ["mvp", "full"], "Station scope")
+dbutils.widgets.dropdown("scope", "full", ["mvp", "full"], "Station scope")
 import os, sys, json, datetime as dt
 os.environ["CITIBIKE_SCOPE"] = dbutils.widgets.get("scope")
 sys.path.insert(0, os.getcwd())

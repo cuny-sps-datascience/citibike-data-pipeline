@@ -436,11 +436,11 @@ def select_stations(quality: DataFrame, live_ids: DataFrame | None, cfg=C) -> Da
     return hi.unionByName(rnd).withColumn("selected_at", F.current_timestamp())
 
 
-def live_station_ids(spark: SparkSession, cfg=C, fallback: str = "workspace.default.live_station_status"):
+def live_station_ids(spark: SparkSession, cfg=C, fallback: str | None = None):
     """Station ids seen in the live feed, or None if no live table exists yet.
 
     Reads this project's live table first; `fallback` covers a teammate whose
-    collector writes to workspace.default instead.
+    live table lives elsewhere.
     """
     for table in (cfg.T["live_status"], fallback):
         if table and spark.catalog.tableExists(table):

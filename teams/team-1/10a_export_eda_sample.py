@@ -7,7 +7,7 @@
 
 # COMMAND ----------
 
-dbutils.widgets.dropdown("scope", "mvp", ["mvp", "full"], "Station scope")
+dbutils.widgets.dropdown("scope", "full", ["mvp", "full"], "Station scope")
 dbutils.widgets.text("max_rows", "400000", "Max rows")
 import os, sys, datetime as dt
 os.environ["CITIBIKE_SCOPE"] = dbutils.widgets.get("scope")

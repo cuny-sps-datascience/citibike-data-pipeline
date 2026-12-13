@@ -6,27 +6,26 @@ Record every non-default choice (and why) in ASSUMPTIONS.md.
 """
 
 # ---------------------------------------------------------------------------
-# Unity Catalog location (Free Edition default catalog is `workspace`)
+# Unity Catalog location: the shared classroom catalog, team schema team_1
 # ---------------------------------------------------------------------------
 import os
 
-CATALOG = "workspace"
-SCHEMA = "citibike"                      # project schema; created by 00_setup
-VOLUME = "raw"                           # UC volume for raw GBFS JSON (bronze)
+CATALOG = "citibike_project"
+SCHEMA = "team_1"                        # team schema in the shared classroom catalog
+VOLUME = "files"                         # UC volume for exports, figures and model files
 
 # ---------------------------------------------------------------------------
-# Scope: which stations the modelling notebooks (02, 03, 06) work on.
-#   "mvp"  -> the original 100-station MVP.  Outputs go to SCHEMA (the live system).
-#   "full" -> every station with enough history that is in the live feed.
-#             Outputs go to OUT_SCHEMA = citibike_full, with their own models,
-#             so the live jobs (01, 04, 05) are never touched by a full-network run.
-# Notebooks set it with a `scope` widget (env var CITIBIKE_SCOPE) BEFORE importing
-# this module.  Jobs never set it, so they always run as "mvp".
+# Scope: which stations the modelling notebooks work on.
+#   "full" (default) -> every station with enough history that is in the live feed.
+#   "mvp"            -> the original 100-station MVP, kept only to reproduce it.
+# Both write to the same schema (OUT_SCHEMA = SCHEMA), so the live jobs (01, 04, 05),
+# which never set the scope, use the full-network tables and models.
+# Notebooks set it with a `scope` widget (env var CITIBIKE_SCOPE) BEFORE importing this module.
 # ---------------------------------------------------------------------------
-SCOPE = os.environ.get("CITIBIKE_SCOPE", "mvp").strip().lower()
+SCOPE = os.environ.get("CITIBIKE_SCOPE", "full").strip().lower()
 if SCOPE not in ("mvp", "full"):
     raise ValueError(f"CITIBIKE_SCOPE must be 'mvp' or 'full', got {SCOPE!r}")
-OUT_SCHEMA = SCHEMA if SCOPE == "mvp" else f"{SCHEMA}_full"
+OUT_SCHEMA = SCHEMA                      # one schema for all outputs (professor feedback, Dec 2026)
 
 def fq(name: str) -> str:
     """Fully qualified name in the project schema (inputs, live collector, production)."""
@@ -43,8 +42,8 @@ VOLUME_PATH = f"/Volumes/{CATALOG}/{SCHEMA}/{VOLUME}"
 # wrote them in YOUR workspace.  00_setup prints their schemas so you can verify
 # the column map below.
 # ---------------------------------------------------------------------------
-SOURCE_STATUS_TABLE = "workspace.default.silver_station_status"
-SOURCE_INFO_TABLE = "workspace.default.silver_station_info"
+SOURCE_STATUS_TABLE = "citibike_project.citibike.silver_station_status"
+SOURCE_INFO_TABLE = "citibike_project.citibike.silver_station_info"
 
 # Map from the standard column names this pipeline uses -> column names in the
 # professor's silver_station_status.  `None` = column not present (filled with
@@ -85,21 +84,10 @@ INFO_COLMAP = {
 }
 
 # ---------------------------------------------------------------------------
-# Live GBFS feed.  Free Edition restricts outbound domains; 01_live_collector
-# tries each host in order and records which one worked.
+# Live snapshots: the classroom archive already saves the GBFS station_status feed
+# every 5 minutes, so 01_live_collector reads those files instead of calling GBFS.
 # ---------------------------------------------------------------------------
-GBFS_STATUS_URLS = [
-    "https://gbfs.citibikenyc.com/gbfs/en/station_status.json",
-    "https://gbfs.lyft.com/gbfs/2.3/bkn/en/station_status.json",
-]
-GBFS_INFO_URLS = [
-    "https://gbfs.citibikenyc.com/gbfs/en/station_information.json",
-    "https://gbfs.lyft.com/gbfs/2.3/bkn/en/station_information.json",
-]
-HTTP_TIMEOUT_S = 20
-HTTP_RETRIES = 3
-MIN_STATIONS_EXPECTED = 1000             # sanity floor for a valid payload
-SAVE_RAW_JSON = True                     # keep bronze copies for replay/audit
+RAW_STATUS_PATH = "/Volumes/citibike_project/citibike/raw/station_status"
 
 # ---------------------------------------------------------------------------
 # Prediction problem (proposal §1, §3)
@@ -145,11 +133,11 @@ FULL_TIERS = 3                           # tertiles: low / mid / high event rate
 # ---------------------------------------------------------------------------
 # Weather forecasts (wf_01_collect_area_forecasts, hourly job).  Area-level Open-Meteo
 # forecasts on a WEATHER_GRID_DEG grid; each station maps to one area.  Kept in
-# workspace.default so forecast history already collected there stays usable.
+# the team schema with every other table.
 # ---------------------------------------------------------------------------
-WEATHER_FORECAST_TABLE = "workspace.default.weather_forecast_history"
-WEATHER_MAPPING_TABLE = "workspace.default.station_forecast_mapping"
-WEATHER_LOCATIONS_TABLE = "workspace.default.weather_forecast_locations"
+WEATHER_FORECAST_TABLE = fq("weather_forecast_history")
+WEATHER_MAPPING_TABLE = fq("station_forecast_mapping")
+WEATHER_LOCATIONS_TABLE = fq("weather_forecast_locations")
 WEATHER_GRID_DEG = 0.02                  # ~2 km request grid (our grouping, not the weather model's grid)
 WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast"
 WEATHER_API_MODEL = "gfs_seamless"

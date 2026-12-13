@@ -34,11 +34,11 @@ since = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(day
 def first_table(*names):
     return next((n for n in names if spark.catalog.tableExists(n)), None)
 
-# Project tables (01_live_collector) if this workspace has them, else the course poller's tables in workspace.default.
-status_table = first_table(C.T["live_status"], "workspace.default.live_station_status")
-info_table = first_table(C.T["live_info"], "workspace.default.live_station_info")
+# Project tables written by 01_live_collector.
+status_table = first_table(C.T["live_status"])
+info_table = first_table(C.T["live_info"])
 if status_table is None or info_table is None:
-    raise ValueError("No live station tables in this workspace (neither the project's nor workspace.default's).")
+    raise ValueError("No live station tables in this workspace Run 01_live_collector first.")
 print(f"live status: {status_table} | station info: {info_table}")
 
 live = spark.table(status_table)
