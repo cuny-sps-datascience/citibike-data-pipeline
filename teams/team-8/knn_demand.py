@@ -1,4 +1,4 @@
-"""KNN demand model for new Citi Bike stations (Team 9).
+"""KNN demand model for new Citi Bike stations (Team 8).
 
 Pure pandas / numpy / scipy / scikit-learn. No Spark, so it can be unit tested
 anywhere and imported from any Databricks notebook in this folder:

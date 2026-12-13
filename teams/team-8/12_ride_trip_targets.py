@@ -1,5 +1,9 @@
 # Databricks notebook source
-# 01. Citi Bike trip history -> monthly trips per station -> first-year demand target
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
+# 12. Citi Bike trip history -> monthly trips per station -> first-year demand target
 #
 # Reads the public trip files (bucket "tripdata": monthly zips like 202501-citibike-tripdata.zip,
 # and yearly zips for some years), keeps only trips per start station per month, and builds:
@@ -12,9 +16,11 @@
 # every file is processed once and saved as a small parquet. dry_run = true (default) only lists
 # what would be downloaded and how big it is.
 #
-# Writes (workspace.default): team9_monthly_station_trips, team9_station_targets, team9_seasonal_share
+# Writes ({schema}, production only): ride_monthly_station_trips, ride_station_targets, ride_seasonal_share
+# Raw monthly parquet files are cached in the {schema}.ride_demand volume.
 
 # COMMAND ----------
+
 import gc, glob, os, sys, tempfile
 import boto3
 import pandas as pd
@@ -28,12 +34,15 @@ from trips_io import (zip_to_monthly, combine_monthly, build_targets, seasonal_s
 dbutils.widgets.text("first_month", "202101")
 dbutils.widgets.text("last_month", "202610")
 dbutils.widgets.dropdown("dry_run", "true", ["true", "false"])
-dbutils.widgets.text("schema", "workspace.default")
-dbutils.widgets.text("volume_dir", "/Volumes/workspace/default/citibike/team9")
+dbutils.widgets.text("schema", "workspace.team_8")
+dbutils.widgets.dropdown("run_mode", "dev", ["dev", "production"])
 
 FIRST, LAST = dbutils.widgets.get("first_month"), dbutils.widgets.get("last_month")
 DRY_RUN = dbutils.widgets.get("dry_run") == "true"
-SCHEMA, VOLUME_DIR = dbutils.widgets.get("schema"), dbutils.widgets.get("volume_dir")
+SCHEMA = dbutils.widgets.get("schema")
+VOLUME_DIR = f"/Volumes/{SCHEMA.replace('.', '/')}/ride_demand"
+WRITE_TABLES = dbutils.widgets.get("run_mode") == "production"
+print("Schema:", SCHEMA, "| Volume:", VOLUME_DIR, "| Write tables:", WRITE_TABLES)
 MONTHLY_DIR = f"{VOLUME_DIR}/monthly"
 BUCKET = "tripdata"
 
@@ -41,6 +50,7 @@ months = pd.period_range(pd.Period(FIRST, "M"), pd.Period(LAST, "M"), freq="M")
 s3 = boto3.client("s3", region_name="us-east-1", config=Config(signature_version=UNSIGNED))
 
 # COMMAND ----------
+
 # Find the files: a monthly zip when there is one, otherwise the yearly zip
 keys = []
 for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET):
@@ -56,8 +66,9 @@ if DRY_RUN:
     dbutils.notebook.exit("dry run finished: set dry_run = false to download and aggregate")
 
 # COMMAND ----------
+
 # Download one file at a time, aggregate it, delete the zip. Only small parquet files are kept.
-spark.sql(f"CREATE VOLUME IF NOT EXISTS {SCHEMA}.citibike")
+spark.sql(f"CREATE VOLUME IF NOT EXISTS {SCHEMA}.ride_demand")
 os.makedirs(MONTHLY_DIR, exist_ok=True)
 
 for key, v in sources.items():
@@ -81,6 +92,7 @@ for key, v in sources.items():
     gc.collect()
 
 # COMMAND ----------
+
 # Combine, merge ids, normalize, build targets, save
 tags = {p.strftime("%Y%m") for p in months}
 files = [f for f in sorted(glob.glob(f"{MONTHLY_DIR}/*.parquet")) if os.path.basename(f)[:6] in tags]
@@ -97,11 +109,16 @@ monthly = add_normalized(combine_monthly([monthly]))
 targets = build_targets(monthly, history_start=months[0].to_timestamp())
 season = seasonal_share(monthly).rename("share").reset_index()
 
-for name, df in [("team9_monthly_station_trips", monthly), ("team9_station_targets", targets),
-                 ("team9_seasonal_share", season)]:
-    spark.createDataFrame(df).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{SCHEMA}.{name}")
+if WRITE_TABLES:
+    for name, df in [("ride_monthly_station_trips", monthly), ("ride_station_targets", targets),
+                     ("ride_seasonal_share", season)]:
+        spark.createDataFrame(df).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{SCHEMA}.{name}")
+    print("Wrote ride_monthly_station_trips, ride_station_targets, ride_seasonal_share to", SCHEMA)
+else:
+    print("Dev mode: tables not written. Set run_mode = production to save.")
 
 # COMMAND ----------
+
 # Sanity checks. The number of NEW stations is what makes the backtest meaningful.
 print("citywide trips per month (look for odd months):")
 print(monthly.groupby("month")["trips"].sum().to_string())
