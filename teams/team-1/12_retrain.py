@@ -25,7 +25,7 @@
 
 # COMMAND ----------
 
-dbutils.widgets.dropdown("scope", "mvp", ["mvp", "full"], "Station scope")
+dbutils.widgets.dropdown("scope", "full", ["mvp", "full"], "Station scope")
 dbutils.widgets.text("eval_days", "7", "Evaluation window (days)")
 dbutils.widgets.dropdown("dry_run", "false", ["true", "false"], "Dry run (never swap)")
 import os, sys, json, time, datetime as dt

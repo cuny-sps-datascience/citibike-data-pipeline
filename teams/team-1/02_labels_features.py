@@ -14,14 +14,15 @@
 # MAGIC Every feature uses only data at or before t. Station × hour priors are fit later on the train split only (03).
 # MAGIC
 # MAGIC **Scope widget** (top of the notebook):
-# MAGIC * `mvp`: the original 100 stations (50 high event-rate + 50 seeded random). Writes to `workspace.citibike`, the live system's schema.
-# MAGIC * `full`: every station with ≥ 90% coverage **in the training period** that is also in the live feed. Writes to
-# MAGIC   `workspace.citibike_full` with its own models, so the live jobs are untouched. The split is fixed here and saved,
-# MAGIC   so station selection never looks at validation or test weeks. Builds on Maxfield's full-station commit (21dd8fd).
+# MAGIC * `full` (default): every station with ≥ 90% coverage in the training period that is also in the live feed.
+# MAGIC * `mvp`: the original 100 stations (50 high event-rate + 50 seeded random), kept for reproducing the MVP.
+# MAGIC * Both write to `citibike_project.team_1`.
+# MAGIC * Station selection for `full` uses coverage **in the training period** only; the split is fixed here and saved,
+# MAGIC   so selection never looks at validation or test weeks. Builds on Maxfield's full-station commit (21dd8fd).
 
 # COMMAND ----------
 
-dbutils.widgets.dropdown("scope", "mvp", ["mvp", "full"], "Station scope")
+dbutils.widgets.dropdown("scope", "full", ["mvp", "full"], "Station scope")
 import os, sys
 os.environ["CITIBIKE_SCOPE"] = dbutils.widgets.get("scope")
 sys.path.insert(0, os.getcwd())
