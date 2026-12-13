@@ -1,0 +1,57 @@
+{
+  "email_notifications": {
+    "no_alert_for_skipped_runs": false,
+    "on_failure": [
+      "YOUR_WORKSPACE_USER"
+    ]
+  },
+  "environments": [
+    {
+      "environment_key": "Default",
+      "spec": {
+        "environment_version": "6"
+      }
+    }
+  ],
+  "format": "MULTI_TASK",
+  "max_concurrent_runs": 1,
+  "name": "Manhattan Citi Bike October Replay",
+  "performance_target": "PERFORMANCE_OPTIMIZED",
+  "queue": {
+    "enabled": true
+  },
+  "tasks": [
+    {
+      "disabled": false,
+      "email_notifications": {},
+      "environment_key": "Default",
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/YOUR_WORKSPACE_USER/Manhattan Citi Bike/jobs/october_replay_score",
+        "source": "WORKSPACE"
+      },
+      "run_if": "ALL_SUCCESS",
+      "task_key": "score_october",
+      "timeout_seconds": 0,
+      "webhook_notifications": {}
+    },
+    {
+      "depends_on": [
+        {
+          "task_key": "score_october"
+        }
+      ],
+      "disabled": false,
+      "email_notifications": {},
+      "environment_key": "Default",
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/YOUR_WORKSPACE_USER/Manhattan Citi Bike/jobs/october_replay_verify",
+        "source": "WORKSPACE"
+      },
+      "run_if": "ALL_SUCCESS",
+      "task_key": "verify_october",
+      "timeout_seconds": 0
+    }
+  ],
+  "timeout_seconds": 0,
+  "webhook_notifications": {}
+}

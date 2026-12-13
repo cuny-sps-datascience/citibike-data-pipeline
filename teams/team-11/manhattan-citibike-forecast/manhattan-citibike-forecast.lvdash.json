@@ -1,0 +1,644 @@
+{
+  "datasets": [
+    {
+      "name": "6b0c7c4f",
+      "displayName": "Latest forecasts",
+      "queryLines": [
+        "SELECT\r\n",
+        "    f.station_code,\r\n",
+        "    f.station_name,\r\n",
+        "    d.latitude,\r\n",
+        "    d.longitude,\r\n",
+        "    f.forecast_origin_utc,\r\n",
+        "    f.target_hour_utc,\r\n",
+        "    CONVERT_TIMEZONE(\r\n",
+        "        CURRENT_TIMEZONE(), 'America/New_York',\r\n",
+        "        CAST(f.target_hour_utc AS TIMESTAMP_NTZ)\r\n",
+        "    ) AS target_hour_ny,\r\n",
+        "    f.forecast_horizon,\r\n",
+        "    f.predicted_rentals,\r\n",
+        "    f.forecast_temperature_f,\r\n",
+        "    f.mta_active_alert_count,\r\n",
+        "    f.mta_feed_ok\r\n",
+        "FROM workspace.manhattan_citibike.latest_station_hour_forecast AS f\r\n",
+        "LEFT JOIN workspace.manhattan_citibike.current_manhattan_stations AS d\r\n",
+        "    ON f.station_code = d.station_code"
+      ]
+    },
+    {
+      "name": "8eb5acea",
+      "displayName": "Next-hour map",
+      "queryLines": [
+        "SELECT\r\n",
+        "    f.station_code,\n",
+        "    f.station_name,\r\n",
+        "    d.longitude,\r\n",
+        "    d.latitude,\r\n",
+        "    f.predicted_rentals\r\n",
+        "FROM workspace.manhattan_citibike.latest_station_hour_forecast AS f\r\n",
+        "JOIN workspace.manhattan_citibike.current_manhattan_stations AS d\r\n",
+        "    ON f.station_code = d.station_code\r\n",
+        "WHERE f.forecast_horizon = 1"
+      ]
+    },
+    {
+      "name": "a0c399ba",
+      "displayName": "October replay",
+      "queryLines": [
+        "SELECT\r\n",
+        "    forecast_horizon AS horizon_hours,\r\n",
+        "    CASE model\r\n",
+        "        WHEN 'xgboost' THEN 'Poisson XGBoost'\r\n",
+        "        WHEN 'baseline' THEN 'Historical average'\r\n",
+        "    END AS model_name,\r\n",
+        "    evaluated_rows AS scored_dock_hours,\r\n",
+        "    ROUND(mae, 3) AS mae,\r\n",
+        "    ROUND(rmse, 3) AS rmse\r\n",
+        "FROM workspace.manhattan_citibike.october_2026_replay_metrics\n",
+        "UNION ALL\n",
+        "SELECT 1, 'Tweedie (frozen replay)', 490098, 2.461678, 4.346591\n",
+        "UNION ALL\n",
+        "SELECT 2, 'Tweedie (frozen replay)', 490182, 2.468440, 4.358508\n",
+        "UNION ALL\n",
+        "SELECT 3, 'Tweedie (frozen replay)', 490187, 2.474358, 4.366234"
+      ]
+    },
+    {
+      "name": "c672876f",
+      "displayName": "October daily departures",
+      "queryLines": [
+        "WITH daily AS (\r\n",
+        "    SELECT\r\n",
+        "        CAST(CONVERT_TIMEZONE(\r\n",
+        "            CURRENT_TIMEZONE(), 'America/New_York',\r\n",
+        "            CAST(r.target_hour_utc AS TIMESTAMP_NTZ)\r\n",
+        "        ) AS DATE) AS replay_date,\r\n",
+        "        r.station_code,\r\n",
+        "        COALESCE(d.station_name, r.station_code) AS dock,\r\n",
+        "        SUM(r.actual_rentals) AS actual,\r\n",
+        "        SUM(r.predicted_rentals) AS predicted\r\n",
+        "    FROM workspace.manhattan_citibike.october_2026_replay_results AS r\r\n",
+        "    LEFT JOIN workspace.manhattan_citibike.current_manhattan_stations AS d\r\n",
+        "        ON r.station_code = d.station_code\r\n",
+        "    WHERE r.forecast_horizon = 1\r\n",
+        "      AND r.actual_rentals IS NOT NULL\r\n",
+        "    GROUP BY 1, 2, 3\r\n",
+        ")\r\n",
+        "SELECT replay_date, station_code, dock, 'Actual' AS series, actual AS departures\r\n",
+        "FROM daily\r\n",
+        "UNION ALL\r\n",
+        "SELECT replay_date, station_code, dock, 'Poisson XGBoost' AS series, predicted AS departures\r\n",
+        "FROM daily\n",
+        "UNION ALL\n",
+        "SELECT daily.replay_date, daily.station_code, daily.dock,\n",
+        "       'Tweedie (frozen replay)' AS series, tweedie.departures\n",
+        "FROM daily\n",
+        "JOIN workspace.manhattan_citibike.october_2026_tweedie_daily_replay AS tweedie\n",
+        "  ON daily.replay_date = tweedie.replay_date AND daily.station_code = tweedie.station_code"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "dea3e14f",
+      "displayName": "Live forecast",
+      "layout": [
+        {
+          "widget": {
+            "name": "next_hour_docks",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "8eb5acea",
+                  "fields": [
+                    {
+                      "name": "next_hour_docks",
+                      "expression": "COUNT(DISTINCT `station_code`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Docks with next-hour forecasts",
+                  "fields": []
+                }
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "next_hour_docks",
+                  "displayName": "Docks"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "next_hour_rentals",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "8eb5acea",
+                  "fields": [
+                    {
+                      "name": "next_hour_rentals",
+                      "expression": "ROUND(SUM(`predicted_rentals`), 0)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Expected next-hour departures",
+                  "fields": []
+                }
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "next_hour_rentals",
+                  "displayName": "Departures"
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "pick-a-dock",
+            "queries": [
+              {
+                "name": "dataset_filter_01f1e85e50bc1ea6b7b3da41b791b7a2_station_name",
+                "query": {
+                  "datasetName": "6b0c7c4f",
+                  "fields": [
+                    {
+                      "name": "station_name",
+                      "expression": "`station_name`"
+                    },
+                    {
+                      "name": "station_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dataset_filter_01f1e86034f7108a8122375e1ae072b7_station_name",
+                "query": {
+                  "datasetName": "8eb5acea",
+                  "fields": [
+                    {
+                      "name": "station_name",
+                      "expression": "`station_name`"
+                    },
+                    {
+                      "name": "station_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "frame": {
+                "showTitle": true,
+                "showDescription": false,
+                "title": {
+                  "value": "Filter by dock",
+                  "fields": []
+                }
+              },
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "station_name",
+                    "queryName": "dataset_filter_01f1e85e50bc1ea6b7b3da41b791b7a2_station_name"
+                  },
+                  {
+                    "fieldName": "station_name",
+                    "queryName": "dataset_filter_01f1e86034f7108a8122375e1ae072b7_station_name"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "next-hour-departures-by-dock",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "8eb5acea",
+                  "fields": [
+                    {
+                      "name": "latitude",
+                      "expression": "`latitude`"
+                    },
+                    {
+                      "name": "longitude",
+                      "expression": "`longitude`"
+                    },
+                    {
+                      "name": "predicted_rentals",
+                      "expression": "`predicted_rentals`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Next-hour departures by dock",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "mark": {
+                "size": -3
+              },
+              "widgetType": "symbol-map",
+              "encodings": {
+                "coordinates": {
+                  "latitude": {
+                    "fieldName": "latitude"
+                  },
+                  "longitude": {
+                    "fieldName": "longitude"
+                  }
+                },
+                "size": {
+                  "fieldName": "predicted_rentals",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 7,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "4ace02ea",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "6b0c7c4f",
+                  "fields": [
+                    {
+                      "name": "hourly(target_hour_ny)",
+                      "expression": "DATE_TRUNC(\"HOUR\", `target_hour_ny`)"
+                    },
+                    {
+                      "name": "sum(predicted_rentals)",
+                      "expression": "SUM(`predicted_rentals`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "hourly(target_hour_ny)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(predicted_rentals)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              },
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Expected departures over the next three hours",
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 2,
+            "width": 5,
+            "height": 8
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "0acb291a",
+      "displayName": "October backtest",
+      "layout": [
+        {
+          "widget": {
+            "name": "october-replay-rmse-by-forecast-horizon",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "a0c399ba",
+                  "fields": [
+                    {
+                      "name": "model_name",
+                      "expression": "`model_name`"
+                    },
+                    {
+                      "name": "horizon_hours",
+                      "expression": "`horizon_hours`"
+                    },
+                    {
+                      "name": "sum(rmse)",
+                      "expression": "SUM(`rmse`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Forecast error by horizon · RMSE (lower is better)",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "layout": "group"
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "horizon_hours",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(rmse)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "model_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "replay-dates",
+            "queries": [
+              {
+                "name": "dataset_filter_01f1e8b749f01695b5b4dd10517322e9_replay_date",
+                "query": {
+                  "datasetName": "c672876f",
+                  "fields": [
+                    {
+                      "name": "replay_date",
+                      "expression": "`replay_date`"
+                    },
+                    {
+                      "name": "replay_date_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Date range",
+                  "fields": []
+                }
+              },
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "replay_date",
+                    "queryName": "dataset_filter_01f1e8b749f01695b5b4dd10517322e9_replay_date"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "replay-dock",
+            "queries": [
+              {
+                "name": "dataset_filter_01f1e8b749f01695b5b4dd10517322e9_dock",
+                "query": {
+                  "datasetName": "c672876f",
+                  "fields": [
+                    {
+                      "name": "dock",
+                      "expression": "`dock`"
+                    },
+                    {
+                      "name": "dock_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Filter by dock",
+                  "fields": []
+                }
+              },
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "dock",
+                    "queryName": "dataset_filter_01f1e8b749f01695b5b4dd10517322e9_dock"
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 6,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "october-replay-one-hour-forecasts-vs-actuals",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "c672876f",
+                  "fields": [
+                    {
+                      "name": "series",
+                      "expression": "`series`"
+                    },
+                    {
+                      "name": "daily(replay_date)",
+                      "expression": "DATE_TRUNC(\"DAY\", `replay_date`)"
+                    },
+                    {
+                      "name": "sum(departures)",
+                      "expression": "SUM(`departures`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Daily departures · actuals and one-hour forecasts",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(replay_date)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(departures)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "series",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 12,
+            "height": 7
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}

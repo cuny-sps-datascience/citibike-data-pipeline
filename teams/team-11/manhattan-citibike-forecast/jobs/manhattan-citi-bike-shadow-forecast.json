@@ -1,0 +1,22 @@
+{
+  "name": "Manhattan Citi Bike Tweedie Shadow Forecast",
+  "max_concurrent_runs": 1,
+  "timeout_seconds": 900,
+  "queue": {
+    "enabled": true
+  },
+  "schedule": {
+    "quartz_cron_expression": "0 35 * * * ?",
+    "timezone_id": "UTC",
+    "pause_status": "PAUSED"
+  },
+  "tasks": [
+    {
+      "task_key": "score_shadow",
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/YOUR_WORKSPACE_USER/Manhattan Citi Bike/jobs/04_tweedie_shadow_forecast",
+        "source": "WORKSPACE"
+      }
+    }
+  ]
+}

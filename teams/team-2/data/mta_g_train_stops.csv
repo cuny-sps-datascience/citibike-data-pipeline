@@ -1,0 +1,22 @@
+gtfs_stop_id,station_id,complex_id,line,stop_name,borough,daytime_routes,gtfs_latitude,gtfs_longitude
+F25,241,241,6th Av - Culver,15 St-Prospect Park,Bk,F G,40.660365,-73.979493
+G24,282,282,Crosstown,21 St,Q,G,40.744065,-73.949724
+F23,239,608,6th Av - Culver,4 Av-9 St,Bk,F G,40.670272,-73.989779
+F24,240,240,6th Av - Culver,7 Av,Bk,F G,40.666271,-73.980305
+G33,289,289,Crosstown,Bedford-Nostrand Avs,Bk,G,40.689627,-73.953522
+F20,236,236,6th Av - Culver,Bergen St,Bk,F G,40.686145,-73.990862
+G30,286,286,Crosstown,Broadway,Bk,G,40.706092,-73.950308
+F21,237,237,6th Av - Culver,Carroll St,Bk,F G,40.680303,-73.995048
+F27,243,243,6th Av - Culver,Church Av,Bk,F G,40.644041,-73.979678
+G34,290,290,Crosstown,Classon Av,Bk,G,40.688873,-73.96007
+G35,291,291,Crosstown,Clinton-Washington Avs,Bk,G,40.688089,-73.966839
+G22,281,606,Crosstown,Court Sq,Q,G,40.746554,-73.943832
+G31,287,287,Crosstown,Flushing Av,Bk,G,40.700377,-73.950234
+F26,242,242,6th Av - Culver,Fort Hamilton Pkwy,Bk,F G,40.650782,-73.975776
+G36,292,292,Crosstown,Fulton St,Bk,G,40.687119,-73.975375
+G26,283,283,Crosstown,Greenpoint Av,Bk,G,40.731352,-73.954449
+A42,175,175,8th Av - Fulton St,Hoyt-Schermerhorn Sts,Bk,A C G,40.688484,-73.985001
+G29,285,629,Crosstown,Metropolitan Av,Bk,G,40.712792,-73.951418
+G32,288,288,Crosstown,Myrtle-Willoughby Avs,Bk,G,40.694568,-73.949046
+G28,284,284,Crosstown,Nassau Av,Bk,G,40.724635,-73.951277
+F22,238,238,6th Av - Culver,Smith-9 Sts,Bk,F G,40.67358,-73.995959
