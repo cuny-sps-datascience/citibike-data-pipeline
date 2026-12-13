@@ -1,8 +1,4 @@
 # Databricks notebook source
-# /// script
-# [tool.databricks.environment]
-# environment_version = "6"
-# ///
 # 02. Station context table (our new shared dataset)
 #
 # One row per station: location, size, distance to the nearest subway entrance, number of
@@ -15,7 +11,6 @@
 # Writes: team9_subway_entrances, team9_station_context (documented with column comments)
 
 # COMMAND ----------
-
 import os, re, sys
 import numpy as np
 import pandas as pd
@@ -32,7 +27,6 @@ SCHEMA = dbutils.widgets.get("schema")
 INFO_TABLE = dbutils.widgets.get("info_table")
 
 # COMMAND ----------
-
 # Subway entrances. If the download is blocked, upload the CSV from data.ny.gov to the
 # fallback path above and re-run.
 try:
@@ -61,29 +55,12 @@ print("subway entrances:", len(pts))
 spark.createDataFrame(pts).write.mode("overwrite").saveAsTable(f"{SCHEMA}.team9_subway_entrances")
 
 # COMMAND ----------
-
 # Latest information per station from the silver table
-try:
-    info = spark.sql(f"""
-        SELECT station_id, short_name, name, lat, lon, capacity FROM (
-          SELECT *, row_number() OVER (PARTITION BY station_id ORDER BY fetched_at DESC) AS rn
-          FROM {INFO_TABLE}) WHERE rn = 1
-    """).toPandas()
-except Exception as e:
-    # The silver table does not exist in this workspace, so take one snapshot from
-    # the live GBFS feed instead (the same source the silver table is built from).
-    import requests
-    print("station info table not found, using the live GBFS feed:", type(e).__name__)
-    stations = requests.get("https://gbfs.citibikenyc.com/gbfs/station_information.json",
-                            timeout=30).json()["data"]["stations"]
-    info = pd.DataFrame({
-        "station_id": [s.get("station_id") for s in stations],
-        "short_name": [s.get("short_name") for s in stations],
-        "name": [s.get("name") for s in stations],
-        "lat": [s.get("lat") for s in stations],
-        "lon": [s.get("lon") for s in stations],
-        "capacity": [s.get("capacity") for s in stations],
-    })
+info = spark.sql(f"""
+    SELECT station_id, short_name, name, lat, lon, capacity FROM (
+      SELECT *, row_number() OVER (PARTITION BY station_id ORDER BY fetched_at DESC) AS rn
+      FROM {INFO_TABLE}) WHERE rn = 1
+""").toPandas()
 info = (info.dropna(subset=["short_name", "lat", "lon", "capacity"])
             .query("40.4 < lat < 41.0 and -74.3 < lon < -73.6")
             .drop_duplicates("short_name").reset_index(drop=True))
@@ -93,7 +70,6 @@ feat = add_features(info, pts["lat"], pts["lon"])
 feat["subway_dist_m"] = np.expm1(feat["log_subway_dist"])
 
 # COMMAND ----------
-
 # Join to the demand targets from notebook 01
 targets = spark.table(f"{SCHEMA}.team9_station_targets").toPandas()
 ctx = feat.merge(targets, left_on="short_name", right_on="start_station_id", how="inner").drop(columns="start_station_id")
@@ -107,7 +83,6 @@ spark.createDataFrame(ctx).write.mode("overwrite").option("overwriteSchema", "tr
      .saveAsTable(f"{SCHEMA}.team9_station_context")
 
 # COMMAND ----------
-
 # Data dictionary stored on the table itself
 TABLE = f"{SCHEMA}.team9_station_context"
 docs = {
@@ -123,8 +98,8 @@ docs = {
     "log_subway_dist": "log(1 + meters to nearest subway entrance)",
     "stations_400m": "Other stations within 400 m (today, not at opening)",
     "subway_dist_m": "Meters to nearest subway entrance (2024 MTA data)",
-    "first_month": "First month with at least 30 trips from the station",
-    "target": "Average monthly trips in the 12 months after the first month",
+    "first_month": "First month with at least 30 trips from the station (ids merged across Citi Bike id changes)",
+    "target": "Average monthly trips in the 12 months after the first month, scaled to the average citywide month (removes growth and seasons)",
     "n_months": "Months of data behind the target (up to 12)",
     "is_pre_history": "True if already open when our trip history starts (first-year not observed)",
 }

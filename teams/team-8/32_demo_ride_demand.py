@@ -1,23 +1,16 @@
 # Databricks notebook source
-# /// script
-# [tool.databricks.environment]
-# environment_version = "6"
-# ///
 # 04. DEMO: enter a latitude, longitude and size for a possible new station.
 # Change the widgets at the top, then press "Run all". Output: predicted monthly trips with a
 # P10-P90 range, the most similar existing stations (table and map), a seasonal budget,
 # and crew hours. Crew hour numbers use placeholder assumptions, not Citi Bike cost data.
 
 # COMMAND ----------
-
 # MAGIC %pip install folium -q
 
 # COMMAND ----------
-
 dbutils.library.restartPython()
 
 # COMMAND ----------
-
 import json, os, sys
 import numpy as np
 import pandas as pd
@@ -41,7 +34,6 @@ share = spark.table(f"{SCHEMA}.team9_seasonal_share").toPandas().set_index("mont
 params = json.load(open(f"{VOLUME_DIR}/model_params.json"))
 
 # COMMAND ----------
-
 # Fit on every station and predict the new site
 model = KNNDemand(params["k"], params["weights"]).fit(ctx, ctx["target"])
 site = site_features(LAT, LON, CAP, ctx, sub["lat"], sub["lon"])
@@ -52,11 +44,10 @@ if "interval" in params:      # calibrated range from notebook 03
 print(f"Site ({LAT}, {LON}), {CAP} docks")
 print(f"  nearest subway entrance: {np.expm1(site['log_subway_dist'][0]):.0f} m, "
       f"existing stations within 400 m: {int(site['stations_400m'][0])}")
-print(f"Predicted trips per month: {pred['pred']:,.0f}   (P10 {pred['p10']:,.0f} to P90 {pred['p90']:,.0f})")
+print(f"Predicted trips per month (at an average citywide month): {pred['pred']:,.0f}   (P10 {pred['p10']:,.0f} to P90 {pred['p90']:,.0f})")
 print(f"Predicted first-year trips: {pred['pred'] * 12:,.0f}")
 
 # COMMAND ----------
-
 # The similar stations behind the prediction
 nb = ctx.iloc[pred["neighbor_idx"]].copy()
 sx, sy = to_xy(LAT, LON)
@@ -65,7 +56,6 @@ display(nb[["name", "capacity", "meters_away", "subway_dist_m", "stations_400m",
         .rename(columns={"target": "avg_monthly_trips_first_year"}).round(0))
 
 # COMMAND ----------
-
 # Seasonal budget and crew hours
 bud = seasonal_budget(pred["pred"], share)
 bud = pd.concat([bud, crew_plan(bud["trips"])], axis=1).round(1)
@@ -75,10 +65,8 @@ print(f"Assumptions (placeholders): 1 bike check per {TRIPS_PER_BIKE_CHECK} trip
 fig, ax = plt.subplots(figsize=(7, 3))
 ax.bar(bud["month"], bud["trips"]); ax.set_xlabel("month"); ax.set_ylabel("trips")
 ax.set_title("Seasonal profile of predicted trips")
-display(fig)
 
 # COMMAND ----------
-
 # Map: new site (red) and its neighbors (blue, bigger = busier)
 try:
     import folium
