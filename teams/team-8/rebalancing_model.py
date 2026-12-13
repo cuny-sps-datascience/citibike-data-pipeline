@@ -1,7 +1,7 @@
 """Shared rebalancing model code.
 
-Used by 03_model_rebalancing to test the trained model and by
-05_score_rebalancing to score a location from the dock scoring job.
+Used by 21_model_rebalancing to test the trained model and by
+31_score_rebalancing to score a location from the dock scoring job.
 The target is the behavior label already defined in our EDA.
 """
 import os
@@ -132,7 +132,7 @@ def spatial_groups(frame):
 def load_rebalancing_model(team_schema):
     path = f"{model_dir(team_schema)}/rebalancing_model.joblib"
     if not os.path.exists(path):
-        raise FileNotFoundError("Run 03_model_rebalancing in production mode first: " + path)
+        raise FileNotFoundError("Run 21_model_rebalancing in production mode first: " + path)
     return joblib.load(path)
 
 

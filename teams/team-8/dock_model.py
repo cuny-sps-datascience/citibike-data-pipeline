@@ -1,6 +1,6 @@
 """Shared dock-capacity scoring code.
 
-Used by 03_model_dock_capacity to test the trained model and by 04_score_location to score a location clicked in the app, so both always compute predictions the same way
+Used by 20_model_dock_capacity to test the trained model and by 30_score_location to score a location clicked in the app, so both always compute predictions the same way
 """
 import joblib
 import pandas as pd
