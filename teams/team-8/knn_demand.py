@@ -1,12 +1,12 @@
-"""KNN demand model for new Citi Bike stations (Team 9).
+"""KNN demand model for new Citi Bike stations (Team 8).
 
 Pure pandas / numpy / scipy / scikit-learn. No Spark, so it can be unit tested
 anywhere and imported from any Databricks notebook in this folder:
 
     from knn_demand import KNNDemand, add_features, backtest, metrics
 
-Target: average monthly trips that start at a station during its first
-(up to) 12 months. For a new site, find the k most similar existing stations and
+Target: average monthly trips (scaled to the average citywide monthly volume) that start at a
+station during its first (up to) 12 months. For a new site, find the k most similar existing stations and
 take a distance-weighted average of their demand. P10/P90 are weighted quantiles
 of the neighbors' demand.
 """
@@ -123,7 +123,30 @@ class KNNDemand:
         return pd.DataFrame(rows)
 
 
-# --------------------------------------------------------------- evaluation
+# ------------------------------------------------- honest (time-ordered) evaluation
+# Rules, so that a test never sees the future:
+#   * Test stations are stations that opened during the history, ordered by opening month.
+#   * Settings (k, location weight) are tuned ONLY on the earlier test stations.
+#   * The later test stations are the holdout, scored once with the chosen settings.
+#   * For every test station, neighbors are only stations that opened earlier, and each
+#     neighbor's demand is recomputed using only months BEFORE the test station opened.
+
+MIN_OBS = 3          # months of data a neighbor needs before its demand counts
+
+
+def test_stations(ctx, min_months=6):
+    return ctx[(~ctx["is_pre_history"]) & (ctx["n_months"] >= min_months)]
+
+
+def chronological_split(ctx, min_months=6, holdout_fraction=0.4):
+    """Earlier openings (for tuning) and later openings (holdout). ctx needs a 0..n-1 index."""
+    tests = test_stations(ctx, min_months).sort_values("first_month")
+    cut = tests["first_month"].iloc[int(round(len(tests) * (1 - holdout_fraction)))]
+    tune_rows = tests.index[tests["first_month"] < cut].tolist()
+    hold_rows = tests.index[tests["first_month"] >= cut].tolist()
+    return tune_rows, hold_rows, cut
+
+
 def asof_density(ctx, rows=None, radius=DENSITY_RADIUS_M):
     """For the given rows (default all), count stations within 400 m that opened strictly earlier."""
     ctx = ctx.reset_index(drop=True)
@@ -138,94 +161,109 @@ def asof_density(ctx, rows=None, radius=DENSITY_RADIUS_M):
     return out
 
 
-def test_stations(ctx, min_months=6):
-    return ctx[(~ctx["is_pre_history"]) & (ctx["n_months"] >= min_months)]
+def build_panel(monthly, value="ntrips"):
+    """Stations x months table of normalized trips, indexed by trip-file station code."""
+    panel = (monthly.pivot_table(index="start_station_id", columns="month", values=value, aggfunc="sum")
+             .sort_index(axis=1))
+    panel.columns = pd.DatetimeIndex(panel.columns).as_unit("ns")     # same time unit as the station table
+    return panel
 
 
-def backtest(ctx, k=10, weights=None, min_pool=30, min_months=6, density=None, fast=False):
-    """Pretend each station that opened during the history is new: hide it,
-    use only stations that opened earlier, predict its first-year demand.
-    fast=True skips the baseline and ridge (used while tuning)."""
+def prepare_events(ctx, panel, rows, min_pool=30, window=12):
+    """For each test station, collect its neighbors-to-be (stations opened earlier) and their
+    demand as known on the day the test station opened."""
     ctx = ctx.reset_index(drop=True)
-    tests = test_stations(ctx, min_months)
-    if density is None:
-        density = asof_density(ctx, rows=tests.index)
-    fm = ctx["first_month"].to_numpy()
-    rows = []
-    for i in tests.index:
-        pool_idx = np.flatnonzero(fm < fm[i])
-        if len(pool_idx) < max(min_pool, k):
-            continue
-        pool = ctx.iloc[pool_idx]
-        q = ctx.loc[[i], FEATURE_COLS].astype(float).copy()
-        q["stations_400m"] = float(density[i])
-        model = KNNDemand(k, weights).fit(pool, pool["target"])
-        p = model.predict(q).iloc[0]
-        row = {"station_id": ctx.at[i, "station_id"], "actual": ctx.at[i, "target"],
-               "knn": p["pred"], "p10": p["p10"], "p90": p["p90"]}
-        if not fast:
-            same = ((pool["x_m"] // 1500).to_numpy() == (q["x_m"].iloc[0] // 1500)) & \
-                   ((pool["y_m"] // 1500).to_numpy() == (q["y_m"].iloc[0] // 1500))
-            row["baseline_grid"] = pool.loc[same, "target"].mean() if same.any() else pool["target"].mean()
-            Zp = (pool[FEATURE_COLS].to_numpy(float) - model.mu) / model.sd
-            ridge = Ridge(alpha=1.0).fit(Zp, np.log1p(pool["target"]))
-            Zq = (q[FEATURE_COLS].to_numpy(float) - model.mu) / model.sd
-            row["ridge"] = float(np.expm1(ridge.predict(Zq)[0]))
-        rows.append(row)
-    return pd.DataFrame(rows)
-
-
-def interval_factors(bt, lo=0.10, hi=0.90):
-    """Calibrate the prediction range from the backtest: the 10th and 90th percentile of
-    actual / predicted. Multiply a new prediction by these to get P10 and P90."""
-    ratio = (bt["actual"] / bt["knn"].clip(lower=1.0)).to_numpy()
-    return float(np.quantile(ratio, lo)), float(np.quantile(ratio, hi))
-
-
-def metrics(bt):
-    """MAE, WAPE, Spearman, and P10-P90 coverage for each model."""
-    out = {}
-    for m in ["knn", "baseline_grid", "ridge"]:
-        err = (bt[m] - bt["actual"]).abs()
-        out[m] = {"MAE": err.mean(), "WAPE": err.sum() / bt["actual"].sum(),
-                  "Spearman": spearmanr(bt[m], bt["actual"])[0]}
-    out["knn"]["P10_P90_coverage"] = ((bt["actual"] >= bt["p10"]) & (bt["actual"] <= bt["p90"])).mean()
-    return pd.DataFrame(out).T
-
-
-def tune(ctx, ks=(5, 10, 15, 20), loc_weights=(0.5, 1.0, 1.5, 2.5), min_months=6, min_pool=30):
-    """Grid search over k and the location weight, using only numpy arrays (very fast).
-    Same math as backtest(): for each pretend-new station, neighbors come from earlier stations."""
-    ctx = ctx.reset_index(drop=True)
-    tests = test_stations(ctx, min_months)
-    density = asof_density(ctx, rows=tests.index)
     A = ctx[FEATURE_COLS].to_numpy(float)
-    y = ctx["target"].to_numpy(float)
-    fm = ctx["first_month"].to_numpy()
-    w = DEFAULT_WEIGHTS
-    combos = [(k, lw) for k in ks for lw in loc_weights]
-    errors = {c: [] for c in combos}
-    for i in tests.index:
-        pool = np.flatnonzero(fm < fm[i])
+    V = panel.reindex(ctx["short_name"].to_numpy()).to_numpy(float)
+    ok = ~np.isnan(V)
+    n, M = V.shape
+    S = np.concatenate([np.zeros((n, 1)), np.cumsum(np.where(ok, V, 0.0), axis=1)], axis=1)
+    C = np.concatenate([np.zeros((n, 1)), np.cumsum(ok, axis=1)], axis=1)
+    first = panel.columns.get_indexer(pd.DatetimeIndex(ctx["first_month"]).as_unit("ns"))
+    assert (first >= 0).all(), "a first_month is missing from the panel"
+    dens = asof_density(ctx, rows)
+    idx = np.arange(n)
+    events = []
+    for i in rows:
+        t = first[i]
+        lo, hi = first + 1, np.minimum(first + window, t - 1)
+        valid = (first < t) & (hi >= lo)
+        hi1, lo1 = np.clip(hi + 1, 0, M), np.clip(lo, 0, M)
+        cnt = np.where(valid, C[idx, hi1] - C[idx, lo1], 0)
+        tot = S[idx, hi1] - S[idx, lo1]
+        pool = np.flatnonzero(valid & (cnt >= MIN_OBS))
+        if len(pool) < min_pool:
+            continue
+        yp = tot[pool] / cnt[pool]
         P = A[pool]
         mu, sd = P.mean(axis=0), P.std(axis=0)
         sd[sd == 0] = 1.0
         sd[:2] = sd[:2].mean()
         q = A[i].copy()
-        q[4] = density[i]
-        diff = (P - mu) / sd - (q - mu) / sd
-        yp = y[pool]
-        for k, lw in combos:
-            if len(pool) < max(min_pool, k):
-                continue
-            colw = np.array([lw, lw, w["log_capacity"], w["log_subway_dist"], w["stations_400m"]])
-            d = np.linalg.norm(diff * colw, axis=1)
-            idx = np.argpartition(d, k - 1)[:k]
-            wt = 1.0 / (d[idx] + 0.1)
-            errors[(k, lw)].append(abs(np.average(yp[idx], weights=wt) - y[i]))
-    rows = [{"k": k, "location_weight": lw, "n_test": len(e), "MAE": float(np.mean(e))}
-            for (k, lw), e in errors.items() if e]
+        q[4] = dens[i]
+        events.append({"i": i, "station_id": ctx.at[i, "station_id"], "actual": ctx.at[i, "target"],
+                       "yp": yp, "Zp": (P - mu) / sd, "zq": (q - mu) / sd,
+                       "xy_pool": P[:, :2], "xy_q": q[:2]})
+    return events
+
+
+def _colw(weights, loc_weight):
+    w = {**DEFAULT_WEIGHTS, **(weights or {})}
+    return np.array([loc_weight, loc_weight, w["log_capacity"], w["log_subway_dist"], w["stations_400m"]])
+
+
+def score_events(events, k, loc_weight, weights=None, full=False):
+    """KNN predictions for prepared events. full=True also adds the grid-average and ridge baselines."""
+    colw = _colw(weights, loc_weight)
+    rows = []
+    for ev in events:
+        d = np.linalg.norm((ev["Zp"] - ev["zq"]) * colw, axis=1)
+        idx = np.argpartition(d, k - 1)[:k]
+        wt = 1.0 / (d[idx] + 0.1)
+        yy = ev["yp"][idx]
+        row = {"station_id": ev["station_id"], "actual": ev["actual"],
+               "knn": float(np.average(yy, weights=wt)),
+               "p10": weighted_quantile(yy, wt, 0.10), "p90": weighted_quantile(yy, wt, 0.90)}
+        if full:
+            same = np.all(np.floor(ev["xy_pool"] / 1500) == np.floor(ev["xy_q"] / 1500), axis=1)
+            row["baseline_grid"] = ev["yp"][same].mean() if same.any() else ev["yp"].mean()
+            ridge = Ridge(alpha=1.0).fit(ev["Zp"], np.log1p(ev["yp"]))
+            row["ridge"] = float(np.expm1(ridge.predict(ev["zq"][None, :])[0]))
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def tune(events, ks=(5, 10, 15, 20), loc_weights=(1.0, 2.5, 4.0, 6.0, 8.0)):
+    """Grid search on the tuning events only."""
+    rows = []
+    for k in ks:
+        for lw in loc_weights:
+            bt = score_events(events, k, lw)
+            rows.append({"k": k, "location_weight": lw, "n_test": len(bt),
+                         "MAE": (bt["knn"] - bt["actual"]).abs().mean()})
     return pd.DataFrame(rows).sort_values("MAE").reset_index(drop=True)
+
+
+def interval_factors(bt, lo=0.10, hi=0.90):
+    """Calibrate the prediction range: 10th and 90th percentile of actual / predicted.
+    Fit these on the TUNING stations, then check coverage on the holdout."""
+    ratio = (bt["actual"] / bt["knn"].clip(lower=1.0)).to_numpy()
+    return float(np.quantile(ratio, lo)), float(np.quantile(ratio, hi))
+
+
+def coverage(bt, f_lo, f_hi):
+    return float(((bt["actual"] >= bt["knn"] * f_lo) & (bt["actual"] <= bt["knn"] * f_hi)).mean())
+
+
+def metrics(bt):
+    """MAE, WAPE and Spearman for each model."""
+    out = {}
+    for m in ["knn", "baseline_grid", "ridge"]:
+        if m in bt:
+            err = (bt[m] - bt["actual"]).abs()
+            out[m] = {"MAE": err.mean(), "WAPE": err.sum() / bt["actual"].sum(),
+                      "Spearman": spearmanr(bt[m], bt["actual"])[0]}
+    return pd.DataFrame(out).T
 
 
 # ---------------------------------------------------- budget and crew hours

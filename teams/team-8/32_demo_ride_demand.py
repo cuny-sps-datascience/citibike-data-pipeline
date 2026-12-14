@@ -3,7 +3,7 @@
 # [tool.databricks.environment]
 # environment_version = "6"
 # ///
-# 04. DEMO: enter a latitude, longitude and size for a possible new station.
+# 32. DEMO: enter a latitude, longitude and size for a possible new station.
 # Change the widgets at the top, then press "Run all". Output: predicted monthly trips with a
 # P10-P90 range, the most similar existing stations (table and map), a seasonal budget,
 # and crew hours. Crew hour numbers use placeholder assumptions, not Citi Bike cost data.
@@ -27,17 +27,17 @@ sys.path.append(os.getcwd())
 from knn_demand import (KNNDemand, site_features, to_xy, seasonal_budget, crew_plan,
                         TRIPS_PER_BIKE_CHECK, HOURS_PER_BIKE_CHECK, BASE_HOURS_PER_MONTH)
 
-dbutils.widgets.text("schema", "workspace.default")
-dbutils.widgets.text("volume_dir", "/Volumes/workspace/default/citibike/team9")
+dbutils.widgets.text("schema", "workspace.team_8")
 dbutils.widgets.text("lat", "40.7527")
 dbutils.widgets.text("lon", "-73.9772")
 dbutils.widgets.text("capacity", "35")
-SCHEMA, VOLUME_DIR = dbutils.widgets.get("schema"), dbutils.widgets.get("volume_dir")
+SCHEMA = dbutils.widgets.get("schema")
+VOLUME_DIR = f"/Volumes/{SCHEMA.replace('.', '/')}/ride_demand"
 LAT, LON, CAP = float(dbutils.widgets.get("lat")), float(dbutils.widgets.get("lon")), int(dbutils.widgets.get("capacity"))
 
-ctx = spark.table(f"{SCHEMA}.team9_station_context").toPandas()
-sub = spark.table(f"{SCHEMA}.team9_subway_entrances").toPandas()
-share = spark.table(f"{SCHEMA}.team9_seasonal_share").toPandas().set_index("month_of_year")["share"]
+ctx = spark.table(f"{SCHEMA}.gold_ride_station_context").toPandas()
+sub = spark.table(f"{SCHEMA}.ref_subway_entrances").toPandas()
+share = spark.table(f"{SCHEMA}.ride_seasonal_share").toPandas().set_index("month_of_year")["share"]
 params = json.load(open(f"{VOLUME_DIR}/model_params.json"))
 
 # COMMAND ----------
@@ -46,13 +46,13 @@ params = json.load(open(f"{VOLUME_DIR}/model_params.json"))
 model = KNNDemand(params["k"], params["weights"]).fit(ctx, ctx["target"])
 site = site_features(LAT, LON, CAP, ctx, sub["lat"], sub["lon"])
 pred = model.predict(site).iloc[0]
-if "interval" in params:      # calibrated range from notebook 03
+if "interval" in params:      # calibrated range from notebook 22
     pred["p10"], pred["p90"] = pred["pred"] * params["interval"][0], pred["pred"] * params["interval"][1]
 
 print(f"Site ({LAT}, {LON}), {CAP} docks")
 print(f"  nearest subway entrance: {np.expm1(site['log_subway_dist'][0]):.0f} m, "
       f"existing stations within 400 m: {int(site['stations_400m'][0])}")
-print(f"Predicted trips per month: {pred['pred']:,.0f}   (P10 {pred['p10']:,.0f} to P90 {pred['p90']:,.0f})")
+print(f"Predicted trips per month (at an average citywide month): {pred['pred']:,.0f}   (P10 {pred['p10']:,.0f} to P90 {pred['p90']:,.0f})")
 print(f"Predicted first-year trips: {pred['pred'] * 12:,.0f}")
 
 # COMMAND ----------
@@ -75,7 +75,6 @@ print(f"Assumptions (placeholders): 1 bike check per {TRIPS_PER_BIKE_CHECK} trip
 fig, ax = plt.subplots(figsize=(7, 3))
 ax.bar(bud["month"], bud["trips"]); ax.set_xlabel("month"); ax.set_ylabel("trips")
 ax.set_title("Seasonal profile of predicted trips")
-display(fig)
 
 # COMMAND ----------
 
