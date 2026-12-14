@@ -47,7 +47,7 @@ if not bucket or not staging_volume.startswith("/Volumes/"):
 
 staging_path = Path(staging_volume) / "forecast-export-staging" / uuid4().hex
 try:
-    rows.coalesce(1).write.mode("errorifexists").parquet(str(staging_path))
+    rows.coalesce(1).write.mode("overwrite").parquet(str(staging_path))
     (part,) = staging_path.glob("part-*.parquet")
     s3 = boto3.client(
         "s3",
