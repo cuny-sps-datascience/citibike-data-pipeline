@@ -58,7 +58,7 @@ def log_run(status, source_url=None, feed_ts=None, n_payload=None, n_inserted=No
 try:
     # Read the classroom archive's latest snapshots (one file every 5 minutes) instead of calling GBFS.
     days = [(fetched_at - dt.timedelta(days=d)).strftime("year=%Y/month=%m/day=%d") for d in (1, 0)]
-    files = sorted(p for d in days for p in glob.glob(f"{C.RAW_STATUS_PATH}/{d}/status_*.json.gz"))[-13:]
+    files = sorted(p for d in days for p in glob.glob(f"{C.RAW_STATUS_PATH}/{d}/status_*.json.gz"))[-24:]
     rows = []
     for path in files:
         with gzip.open(path, "rt") as f:

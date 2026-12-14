@@ -18,7 +18,18 @@ Built for Databricks **Free Edition** (serverless only, one 2X-Small SQL warehou
 | `05_monitor.py` | Freshness/volume checks, realized outcomes → `live_outcomes`, `monitoring_log` | Job `citibike_live` task 2 |
 | `06_analysis.py` | Report analysis: EDA, transition metrics, results by stratum, skill scores, permutation importance, ablation → `analysis_*` tables + PNGs | Once, after 03 (read-only; ~15–25 min) |
 | `07_weather.py` | Publishes `nyc_weather_hourly` (Open-Meteo, hourly temperature, wind, precipitation) + example join | Once (rerun to extend dates) |
+| `15_publish_page.py` | Public results page (map, highest-risk stations, live and test accuracy) → `s3://cuny-sps-citibike-archive/contributions/team-1/public/index.html` + `latest_predictions.csv`; AWS key from secret scope `team-1-aws` | Last task of the 15-minute job |
 | `dashboard_queries.sql` | 8 dashboard datasets | AI/BI dashboard |
+
+## Class workspace jobs (current setup)
+
+- **Dev / first run:** `00_setup` → `01_live_collector` → `02_labels_features` → `03_train_evaluate` → `06_analysis`.
+  Registers both models in `citibike_project.team_1`.
+- **Every 15 minutes:** `01_live_collector` → `04_score_live` → `05_monitor` → `15_publish_page`. No separate 5-minute collector:
+  each run of 01 reads the newest 24 archive files (about two hours) in one go.
+- Public page: https://cuny-sps-citibike-archive.s3.us-west-2.amazonaws.com/contributions/team-1/public/index.html
+
+The Free Edition setup below is kept for reference.
 
 ## Setup (in this order)
 
@@ -56,7 +67,7 @@ Built for Databricks **Free Edition** (serverless only, one 2X-Small SQL warehou
 
 ## If the archive is stale
 
-`01_live_collector` reads only the newest 13 files (about an hour) from the classroom archive and logs the newest file name in
+`01_live_collector` reads the newest 24 files (about two hours) from the classroom archive and logs the newest file name in
 `collector_runs.source_url`. If `feed_age_sec` keeps growing, the classroom poller has stopped: tell the professor; `05_monitor`
 flags stale data and `04_score_live` refuses to score stale states. No GBFS fallback is needed.
 
