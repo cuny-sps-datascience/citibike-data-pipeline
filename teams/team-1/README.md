@@ -20,6 +20,7 @@ Live app (reads the pipeline's tables): https://dockcast-ljmdgrb6va-uk.a.run.app
 | `05_monitor.py` | Joins realized outcomes → `live_outcomes`; freshness, volume, accuracy checks → `monitoring_log` | Job `citibike_live`, after scoring |
 | `06_analysis.py` | Transition metrics, results by stratum, permutation importance, ablation | Once |
 | `07_weather.py` | Hourly NYC weather (Open-Meteo, CC BY 4.0) → `nyc_weather_hourly` | Once |
+| `15_publish_page.py` | Public results page → class bucket `contributions/team-1/public/` | Every 15 min, after 05 |
 | `config.py`, `citibike_lib.py` | All settings; shared logic used identically in training and live scoring | Imported |
 | `dashboard_queries.sql` | AI/BI dashboard datasets | Dashboard |
 

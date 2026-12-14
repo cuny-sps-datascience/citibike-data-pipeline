@@ -90,6 +90,15 @@ INFO_COLMAP = {
 RAW_STATUS_PATH = "/Volumes/citibike_project/citibike/raw/station_status"
 
 # ---------------------------------------------------------------------------
+# Public results page (15_publish_page): class S3 bucket, team folder, secret scope
+# with keys "aws-access-key-id" / "aws-secret-access-key".  No key is stored in code.
+# ---------------------------------------------------------------------------
+S3_BUCKET = "cuny-sps-citibike-archive"
+S3_REGION = "us-west-2"
+S3_PUBLIC_PREFIX = "contributions/team-1/public"
+AWS_SECRET_SCOPE = "team-1-aws"
+
+# ---------------------------------------------------------------------------
 # Prediction problem (proposal §1, §3)
 # ---------------------------------------------------------------------------
 LOCAL_TZ = "America/New_York"
