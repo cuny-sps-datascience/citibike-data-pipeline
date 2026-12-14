@@ -4,7 +4,7 @@ Team 1 agreed that each member builds the full project independently on Databric
 
 **Question.** Will a station be **empty** (no bikes) or **full** (no docks) 15 minutes from now?
 **Baseline.** Persistence: the station's state in 15 minutes equals its state now.
-**Scope.** 100 stations (50 with the highest event rates, 50 seeded-random), scored live every 15 minutes.
+**Scope.** Every station with enough history (~2,300), scored live every 15 minutes. Tables and models live in `citibike_project.team_1`. (The MVP used 100 stations; `scope=mvp` reproduces it.)
 
 Live app (reads the pipeline's tables): https://dockcast-ljmdgrb6va-uk.a.run.app · source: [Aicoaching2025/citibike-forecast](https://github.com/Aicoaching2025/citibike-forecast) (`web/`)
 
@@ -13,13 +13,14 @@ Live app (reads the pipeline's tables): https://dockcast-ljmdgrb6va-uk.a.run.app
 | Notebook | What it does | Runs |
 |---|---|---|
 | `00_setup.py` | Validates the course silver tables (`silver_station_status`, `silver_station_info`), drops quality-flagged rows, audits snapshot cadence | Once |
-| `01_live_collector.py` | Fetches the GBFS feed → `live_station_status` (idempotent MERGE) | Job `citibike_collect`, every 5 min |
+| `01_live_collector.py` | Reads the classroom snapshot archive → `live_station_status` (idempotent MERGE); no GBFS calls | Job `citibike_collect`, every 5 min |
 | `02_labels_features.py` | Station selection, 15-min UTC grid, as-of state, features, labels at t+15, data-quality gates | Once |
 | `03_train_evaluate.py` | Chronological split, baselines, logistic regression and gradient boosting, calibration, MLflow + Unity Catalog registry | Once |
 | `04_score_live.py` | Scores the newest grid time with the `@champion` models → `predictions` | Job `citibike_live`, every 15 min |
 | `05_monitor.py` | Joins realized outcomes → `live_outcomes`; freshness, volume, accuracy checks → `monitoring_log` | Job `citibike_live`, after scoring |
 | `06_analysis.py` | Transition metrics, results by stratum, permutation importance, ablation | Once |
 | `07_weather.py` | Hourly NYC weather (Open-Meteo, CC BY 4.0) → `nyc_weather_hourly` | Once |
+| `15_publish_page.py` | Public results page → class bucket `contributions/team-1/public/` | Every 15 min, after 05 |
 | `config.py`, `citibike_lib.py` | All settings; shared logic used identically in training and live scoring | Imported |
 | `dashboard_queries.sql` | AI/BI dashboard datasets | Dashboard |
 

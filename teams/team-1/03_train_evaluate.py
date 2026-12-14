@@ -7,10 +7,13 @@
 # MAGIC * **Selection:** model choice and decision threshold use **validation only**. Test metrics are computed once, after selection, and reported for every candidate.
 # MAGIC * **Metrics:** PR-AUC (primary; events are rare), ROC-AUC, Brier, precision/recall/F1 at the validation-tuned threshold, reliability bins.
 # MAGIC * **Registry:** the validation winner for each target is registered in Unity Catalog with alias `champion`.
+# MAGIC * **Scope widget:** `full` (default, whole network) or `mvp` (original 100 stations). Outputs and models go to `citibike_project.team_1`.
 
 # COMMAND ----------
 
+dbutils.widgets.dropdown("scope", "full", ["mvp", "full"], "Station scope")
 import os, sys, json, datetime as dt
+os.environ["CITIBIKE_SCOPE"] = dbutils.widgets.get("scope")
 sys.path.insert(0, os.getcwd())
 import importlib, config as C, citibike_lib as L
 importlib.reload(C); importlib.reload(L)
@@ -24,63 +27,93 @@ from pyspark.sql import functions as F
 mlflow.set_registry_uri("databricks-uc")
 user = spark.sql("SELECT current_user()").first()[0]
 mlflow.set_experiment(f"/Users/{user}/{C.EXPERIMENT_NAME}")
+print(f"scope={C.SCOPE} -> outputs in {C.CATALOG}.{C.OUT_SCHEMA}; models {C.MODEL_NAMES}")
+timer = L.StepTimer("03_train_evaluate")
 
 # COMMAND ----------
 
-# MAGIC %md ## 1 · Split (computed from data unless fixed in config) and persisted
+# MAGIC %md ## 1 · Split and data
+# MAGIC * `mvp`: split computed from the data (unless fixed in config) and saved, as before.
+# MAGIC * `full`: split read from `split_config`, fixed in `02` before stations were chosen.
+# MAGIC * Train: all training rows feed the priors (counted in Spark); a sample of up to `TRAIN_MAX_ROWS` is pulled for model fitting.
+# MAGIC * Validation and test: every row, or (full scope, if over `EVAL_MAX_ROWS`) a deterministic sample of whole station-days.
 
 # COMMAND ----------
 
 fl = spark.table(C.T["features_labels"]).where("eligible = 1")
-bounds = fl.agg(F.min("prediction_time_utc").alias("tmin"), F.max("prediction_time_utc").alias("tmax")).first()
-split = L.compute_split(pd.Series([bounds["tmin"], bounds["tmax"]]), C)
-split_row = {"val_start_utc": split["val_start_utc"].to_pydatetime(),
-             "test_start_utc": split["test_start_utc"].to_pydatetime(),
-             "embargo_min": int(split["embargo_min"]),
-             "data_start_utc": bounds["tmin"], "data_end_utc": bounds["tmax"],
-             "created_at": dt.datetime.utcnow()}
-spark.createDataFrame([split_row]).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(C.T["split_config"])
+if C.SCOPE == "full":
+    split_row = spark.table(C.T["split_config"]).first().asDict()
+else:
+    bounds = fl.agg(F.min("prediction_time_utc").alias("tmin"), F.max("prediction_time_utc").alias("tmax")).first()
+    split = L.compute_split(pd.Series([bounds["tmin"], bounds["tmax"]]), C)
+    split_row = {"val_start_utc": split["val_start_utc"].to_pydatetime(),
+                 "test_start_utc": split["test_start_utc"].to_pydatetime(),
+                 "embargo_min": int(split["embargo_min"]),
+                 "data_start_utc": bounds["tmin"], "data_end_utc": bounds["tmax"],
+                 "created_at": dt.datetime.utcnow()}
+    spark.createDataFrame([split_row]).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(C.T["split_config"])
+split = {"val_start_utc": pd.Timestamp(split_row["val_start_utc"]),
+         "test_start_utc": pd.Timestamp(split_row["test_start_utc"]),
+         "embargo_min": int(split_row["embargo_min"])}
 print(split_row)
 
 vs, ts, emb = split_row["val_start_utc"], split_row["test_start_utc"], dt.timedelta(minutes=split_row["embargo_min"])
-train_sdf = fl.where(F.col("prediction_time_utc") < F.lit(vs - emb))
-eval_sdf = fl.where(F.col("prediction_time_utc") >= F.lit(vs))
+t = F.col("prediction_time_utc")
+train_all = fl.where(t < F.lit(vs - emb))
+frames = {"val": fl.where((t >= F.lit(vs)) & (t < F.lit(ts - emb))), "test": fl.where(t >= F.lit(ts))}
+n_stations = fl.select("station_id").distinct().count()
 
-n_train = train_sdf.count()
+timer.start("pull_to_pandas")
+n_train = train_all.count()
+train_sdf = train_all
 if n_train > C.TRAIN_MAX_ROWS:
-    train_sdf = train_sdf.sample(fraction=C.TRAIN_MAX_ROWS / n_train, seed=C.RANDOM_STATE)
-    print(f"train sampled {n_train:,} -> ~{C.TRAIN_MAX_ROWS:,} rows")
+    train_sdf = train_all.sample(fraction=C.TRAIN_MAX_ROWS / n_train, seed=C.RANDOM_STATE)
+    print(f"train sampled {n_train:,} -> ~{C.TRAIN_MAX_ROWS:,} rows for model fitting (priors still use all {n_train:,})")
+eval_frac = {}
+for name in ("val", "test"):
+    frames[name], eval_frac[name] = L.sample_station_days(frames[name], C.EVAL_MAX_ROWS, C.RANDOM_STATE)
+    if eval_frac[name] < 1:
+        print(f"{name}: kept {eval_frac[name]:.1%} of station-days (deterministic hash) to stay under {C.EVAL_MAX_ROWS:,} rows")
 
 cols = ["station_id", "prediction_time_utc", *L.FEATURE_COLS_SPARK, "empty_label", "full_label"]
-pdf = pd.concat([train_sdf.select(*cols).toPandas(), eval_sdf.select(*cols).toPandas()], ignore_index=True)
+pdf = pd.concat([train_sdf.select(*cols).toPandas(), frames["val"].select(*cols).toPandas(),
+                 frames["test"].select(*cols).toPandas()], ignore_index=True)
 pdf["prediction_time_utc"] = pd.to_datetime(pdf["prediction_time_utc"])
 pdf["split"] = L.assign_split(pdf["prediction_time_utc"], split)
 pdf = pdf[pdf["split"] != "embargo"].reset_index(drop=True)
+timer.stop(rows=len(pdf), n_train_all=n_train, n_stations=n_stations, eval_frac=eval_frac)
+print(f"stations: {n_stations:,}")
 print(pdf.groupby("split").agg(rows=("station_id", "size"), empty_rate=("empty_label", "mean"), full_rate=("full_label", "mean")))
 
 # COMMAND ----------
 
-# MAGIC %md ## 2 · Station × hour priors from TRAIN only
+# MAGIC %md ## 2 · Station × hour priors from TRAIN only (counted in Spark on all training rows)
 # MAGIC * **Validation, test, live:** priors fit on all training rows (saved to `station_priors`, used by `04_score_live`).
 # MAGIC * **Training rows:** out-of-fold priors. Each 7-day block of training gets priors fit on the *other* blocks, so no
 # MAGIC   row's own label is inside its prior. (v1 used in-sample priors here; `06_analysis` showed this target leakage
 # MAGIC   cost gradient boosting ~0.09 validation PR-AUC on empty.)
+# MAGIC * Counting in Spark means priors are not thinned by the pandas training sample, which matters at full-network scale
+# MAGIC   (about 600 sampled rows per station would otherwise feed 48 station × hour × weekend cells).
 
 # COMMAND ----------
 
-priors = L.fit_priors(pdf[pdf["split"] == "train"], C.PRIOR_SMOOTHING_M)
+timer.start("priors")
+t0 = train_all.agg(F.min("prediction_time_utc")).first()[0]
+counts = L.prior_counts_spark(train_all, t0, C.PRIOR_OOF_FOLD_DAYS)
+priors = L.priors_from_counts(counts, C.PRIOR_SMOOTHING_M)
 spark.createDataFrame(priors).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(C.T["station_priors"])
 pdf = L.join_priors(pdf, priors)
 
 is_tr = (pdf["split"] == "train").to_numpy()
-pe_oof, pf_oof = L.fit_priors_oof(pdf.loc[is_tr], C.PRIOR_SMOOTHING_M, C.PRIOR_OOF_FOLD_DAYS)
+pe_oof, pf_oof = L.oof_priors_from_counts(pdf.loc[is_tr], counts, C.PRIOR_SMOOTHING_M, t0, C.PRIOR_OOF_FOLD_DAYS)
 for col, oof in (("prior_empty", pe_oof), ("prior_full", pf_oof)):
     in_sample = pdf.loc[is_tr, col].to_numpy()
+    y_tr = pdf.loc[is_tr, col.replace("prior_", "") + "_label"]
     print(f"{col}: train mean in-sample {in_sample.mean():.4f} vs out-of-fold {oof.mean():.4f}; "
-          f"corr with label in-sample {np.corrcoef(in_sample, pdf.loc[is_tr, col.replace('prior_', '') + '_label'])[0, 1]:.3f} "
-          f"vs out-of-fold {np.corrcoef(oof, pdf.loc[is_tr, col.replace('prior_', '') + '_label'])[0, 1]:.3f}")
+          f"corr with label in-sample {np.corrcoef(in_sample, y_tr)[0, 1]:.3f} vs out-of-fold {np.corrcoef(oof, y_tr)[0, 1]:.3f}")
     pdf.loc[is_tr, col] = oof
 assert pdf.loc[is_tr, ["prior_empty", "prior_full"]].notna().all().all()
+timer.stop(rows=len(priors), folds=int(counts["fold"].nunique()))
 tr, va, te = (pdf[pdf["split"] == s] for s in ("train", "val", "test"))
 Xtr, Xva, Xte = (L.to_pandas_features(d) for d in (tr, va, te))
 
@@ -106,8 +139,12 @@ for target in C.TARGETS:
         "station_hour_prior": (va[f"prior_{target}"].values, te[f"prior_{target}"].values, None),
     }
     for name, est in L.make_models(C.RANDOM_STATE).items():
+        timer.start(f"fit_{target}_{name}")
         est.fit(Xtr, ytr)
+        timer.stop(rows=len(Xtr))
+        timer.start(f"score_{target}_{name}")
         cands[name] = (est.predict_proba(Xva)[:, 1], est.predict_proba(Xte)[:, 1], est)
+        timer.stop(rows=len(Xva) + len(Xte))
 
     for name, (pva, pte, est) in cands.items():
         thr = L.best_f1_threshold(yva, pva)
@@ -156,8 +193,10 @@ wide = wide.reset_index().rename(columns={"label_empty": "empty_label", "label_f
 wide["model_empty"] = champions["empty"]["model"]
 wide["model_full"] = champions["full"]["model"]
 wide["author"] = user
+wide["scope"] = C.SCOPE
 spark.createDataFrame(wide).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(C.T["test_predictions"])
-export_path = f"{C.VOLUME_PATH}/exports/test_predictions_{user.split('@')[0]}.parquet"
+suffix = "" if C.SCOPE == "mvp" else f"_{C.SCOPE}"
+export_path = f"{C.VOLUME_PATH}/exports/test_predictions_{user.split('@')[0]}{suffix}.parquet"
 os.makedirs(os.path.dirname(export_path), exist_ok=True)
 wide.to_parquet(export_path, index=False)
 print("cross-reference export:", export_path)
@@ -179,7 +218,8 @@ for target, ch in champions.items():
     with mlflow.start_run(run_name=f"{target}_{ch['model']}") as run:
         mlflow.log_params({"target": target, "model": ch["model"], "threshold": ch["threshold"],
                            "grid_min": C.GRID_MIN, "horizon_min": C.HORIZON_MIN,
-                           "asof_tol_min": C.ASOF_TOLERANCE_MIN, "n_stations": C.N_STATIONS,
+                           "asof_tol_min": C.ASOF_TOLERANCE_MIN, "n_stations": n_stations, "scope": C.SCOPE,
+                           "n_train_all": n_train, "n_train_fit": len(Xtr), "eval_frac": json.dumps(eval_frac),
                            "val_start_utc": str(vs), "test_start_utc": str(ts), "embargo_min": C.EMBARGO_MIN,
                            "features": json.dumps(L.MODEL_FEATURES), "runtime": L.runtime_info()})
         for r in comparison:
@@ -209,3 +249,13 @@ for target, ch in champions.items():
         client.set_model_version_tag(C.MODEL_NAMES[target], mv, "threshold", str(ch["threshold"]))
         client.set_model_version_tag(C.MODEL_NAMES[target], mv, "beats_persistence_val", str(ch["beats_persistence_val"]))
         print(f"registered {C.MODEL_NAMES[target]} v{mv} @{C.MODEL_ALIAS} (run {run.info.run_id})")
+
+# COMMAND ----------
+
+# MAGIC %md ## 6 · Runtimes (evidence for the cost section)
+# MAGIC Appended to `run_timings` in this scope's schema. Free Edition shows no DBU bill, so wall-clock time per step on
+# MAGIC serverless is the cost proxy; compare the `mvp` and `full` rows.
+
+# COMMAND ----------
+
+display(timer.save(spark))

@@ -7,7 +7,7 @@
 # MAGIC |---|---|---|---|
 # MAGIC | 1 | Exploratory analysis | all eligible rows | When and where are stations empty or full? How long do episodes last? How do states change in 15 min? |
 # MAGIC | 2 | Transition metrics | **test** week | Can the model catch stations that are about to *change* state (which persistence never can)? |
-# MAGIC | 3 | Results by stratum | **test** week | Does the model help the high-event and random stations equally? |
+# MAGIC | 3 | Results by stratum | **test** week | Does the model help every stratum equally? (mvp: high-event vs random; full: event-rate tiers) |
 # MAGIC | 4 | Skill scores | **test** week | What share of the reference forecast's error does the model remove? |
 # MAGIC | 5 | Grouped permutation importance | **validation** week | Which kinds of information does each champion rely on? |
 # MAGIC | 6 | Feature-group ablation | train → **validation** | How much does each feature group add when models are retrained with it? |
@@ -17,7 +17,9 @@
 
 # COMMAND ----------
 
+dbutils.widgets.dropdown("scope", "full", ["mvp", "full"], "Station scope")
 import os, sys, json, datetime as dt
+os.environ["CITIBIKE_SCOPE"] = dbutils.widgets.get("scope")
 sys.path.insert(0, os.getcwd())
 import importlib, config as C, citibike_lib as L
 importlib.reload(C); importlib.reload(L)
@@ -34,9 +36,10 @@ mlflow.set_registry_uri("databricks-uc")
 user = spark.sql("SELECT current_user()").first()[0]
 mlflow.set_experiment(f"/Users/{user}/{C.EXPERIMENT_NAME}")
 
-FIG_DIR = f"{C.VOLUME_PATH}/analysis"
+FIG_DIR = f"{C.VOLUME_PATH}/analysis" + ("" if C.SCOPE == "mvp" else f"_{C.SCOPE}")
 os.makedirs(FIG_DIR, exist_ok=True)
-A = lambda name: C.fq(f"analysis_{name}")          # analysis table names
+A = lambda name: C.fq_out(f"analysis_{name}")      # analysis table names (scope's schema)
+print(f"scope={C.SCOPE}: tables -> {C.CATALOG}.{C.OUT_SCHEMA}.analysis_*, figures -> {FIG_DIR}")
 
 # Chart styling: validated categorical order (blue, orange, aqua, yellow); references in neutral gray, dashed.
 COL = {"s1": "#2a78d6", "s2": "#eb6834", "s3": "#1baf7a", "s4": "#eda100", "ref": "#8a8985",
@@ -177,16 +180,22 @@ hourly = (elig.groupBy("selection_stratum", "is_weekend", "hour_local")
               .toPandas().sort_values(["selection_stratum", "is_weekend", "hour_local"]))
 write_table(hourly, "hourly_rates")
 
-fig, axes = plt.subplots(2, 2, figsize=(11, 6.5), sharex=True)
+# Strata: mvp = high_event_rate / seeded_random; full = event-rate tiers (high / mid / low).
+order = ["high_event_rate", "mid_event_rate", "low_event_rate", "seeded_random"]
+strata = sorted(hourly.selection_stratum.unique(), key=lambda x: order.index(x) if x in order else len(order))
+titles = {"high_event_rate": "High-event stations", "mid_event_rate": "Mid-event stations",
+          "low_event_rate": "Low-event stations", "seeded_random": "Random stations"}
+fig, axes = plt.subplots(len(strata), 2, figsize=(11, 3.25 * len(strata)), sharex=True, squeeze=False)
 for col, (state, label) in enumerate([("empty_rate", "Empty"), ("full_rate", "Full")]):
-    for row, (stratum, title) in enumerate([("high_event_rate", "High-event stations"), ("seeded_random", "Random stations")]):
+    for row, stratum in enumerate(strata):
+        title = titles.get(stratum, stratum)
         ax = axes[row, col]
         for wk, color, name in [(0, COL["s1"], "Weekday"), (1, COL["s2"], "Weekend")]:
             d = hourly[(hourly.selection_stratum == stratum) & (hourly.is_weekend == wk)]
             ax.plot(d.hour_local, d[state] * 100, color=color, label=name)
         ax.set_title(f"{label} · {title}")
         ax.set_ylabel("% of station-times")
-        if row == 1: ax.set_xlabel("Hour of day (New York)")
+        if row == len(strata) - 1: ax.set_xlabel("Hour of day (New York)")
         ax.set_xticks(range(0, 24, 3))
 axes[0, 0].legend(loc="upper right")
 fig.suptitle("When are stations empty or full? (state at t, eligible rows, Aug 21 – Oct 26)", fontsize=11, color=COL["ink"])
@@ -220,13 +229,13 @@ save(fig, "02_daily_rates_drift")
 
 # COMMAND ----------
 
-ep_src = (fl.select("station_id", "prediction_time_utc",
-                    F.when(F.col("eligible") == 1, F.col("is_empty_now")).alias("empty_now"),
-                    F.when(F.col("eligible") == 1, F.col("is_full_now")).alias("full_now"))
-            .toPandas().sort_values(["station_id", "prediction_time_utc"]))
+# Runs are found in Spark (gaps-and-islands), so this scales to the full network; same result as run_lengths per station.
+ep_src = fl.select("station_id", "prediction_time_utc",
+                   F.when(F.col("eligible") == 1, F.col("is_empty_now")).alias("empty_now"),
+                   F.when(F.col("eligible") == 1, F.col("is_full_now")).alias("full_now"))
 ep_rows = []
 for state in ("empty_now", "full_now"):
-    lens = ep_src.groupby("station_id")[state].apply(run_lengths).explode().dropna().astype(int) * C.GRID_MIN
+    lens = L.episode_lengths_spark(ep_src, state)["steps"].astype(int) * C.GRID_MIN
     ep_rows.append({"state": state.replace("_now", ""), "episodes": int(len(lens)),
                     "median_min": float(lens.median()), "p75_min": float(lens.quantile(.75)),
                     "p90_min": float(lens.quantile(.9)), "share_single_step": float((lens == C.GRID_MIN).mean()),
@@ -272,7 +281,8 @@ print("Row shares (P(state at t+15 | state at t)):"); display((tm_probs * 100).r
 
 # COMMAND ----------
 
-now = fl.select("station_id", "prediction_time_utc", "is_empty_now", "is_full_now").toPandas()
+now = (fl.where(F.col("prediction_time_utc") >= F.lit(split["test_start_utc"].to_pydatetime()))   # test week only
+         .select("station_id", "prediction_time_utc", "is_empty_now", "is_full_now").toPandas())
 tp["prediction_time_utc"] = pd.to_datetime(tp["prediction_time_utc"])
 now["prediction_time_utc"] = pd.to_datetime(now["prediction_time_utc"])
 test = tp.merge(now, on=["station_id", "prediction_time_utc"], how="left")

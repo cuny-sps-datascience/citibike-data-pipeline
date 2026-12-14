@@ -6,15 +6,34 @@ Record every non-default choice (and why) in ASSUMPTIONS.md.
 """
 
 # ---------------------------------------------------------------------------
-# Unity Catalog location (Free Edition default catalog is `workspace`)
+# Unity Catalog location: the shared classroom catalog, team schema team_1
 # ---------------------------------------------------------------------------
-CATALOG = "workspace"
-SCHEMA = "citibike"                      # project schema; created by 00_setup
-VOLUME = "raw"                           # UC volume for raw GBFS JSON (bronze)
+import os
+
+CATALOG = "citibike_project"
+SCHEMA = "team_1"                        # team schema in the shared classroom catalog
+VOLUME = "files"                         # UC volume for exports, figures and model files
+
+# ---------------------------------------------------------------------------
+# Scope: which stations the modelling notebooks work on.
+#   "full" (default) -> every station with enough history that is in the live feed.
+#   "mvp"            -> the original 100-station MVP, kept only to reproduce it.
+# Both write to the same schema (OUT_SCHEMA = SCHEMA), so the live jobs (01, 04, 05),
+# which never set the scope, use the full-network tables and models.
+# Notebooks set it with a `scope` widget (env var CITIBIKE_SCOPE) BEFORE importing this module.
+# ---------------------------------------------------------------------------
+SCOPE = os.environ.get("CITIBIKE_SCOPE", "full").strip().lower()
+if SCOPE not in ("mvp", "full"):
+    raise ValueError(f"CITIBIKE_SCOPE must be 'mvp' or 'full', got {SCOPE!r}")
+OUT_SCHEMA = SCHEMA                      # one schema for all outputs (professor feedback, Dec 2026)
 
 def fq(name: str) -> str:
-    """Fully qualified table name."""
+    """Fully qualified name in the project schema (inputs, live collector, production)."""
     return f"{CATALOG}.{SCHEMA}.{name}"
+
+def fq_out(name: str) -> str:
+    """Fully qualified name for modelling outputs of the current scope."""
+    return f"{CATALOG}.{OUT_SCHEMA}.{name}"
 
 VOLUME_PATH = f"/Volumes/{CATALOG}/{SCHEMA}/{VOLUME}"
 
@@ -23,8 +42,8 @@ VOLUME_PATH = f"/Volumes/{CATALOG}/{SCHEMA}/{VOLUME}"
 # wrote them in YOUR workspace.  00_setup prints their schemas so you can verify
 # the column map below.
 # ---------------------------------------------------------------------------
-SOURCE_STATUS_TABLE = "workspace.default.silver_station_status"
-SOURCE_INFO_TABLE = "workspace.default.silver_station_info"
+SOURCE_STATUS_TABLE = "citibike_project.citibike.silver_station_status"
+SOURCE_INFO_TABLE = "citibike_project.citibike.silver_station_info"
 
 # Map from the standard column names this pipeline uses -> column names in the
 # professor's silver_station_status.  `None` = column not present (filled with
@@ -65,21 +84,19 @@ INFO_COLMAP = {
 }
 
 # ---------------------------------------------------------------------------
-# Live GBFS feed.  Free Edition restricts outbound domains; 01_live_collector
-# tries each host in order and records which one worked.
+# Live snapshots: the classroom archive already saves the GBFS station_status feed
+# every 5 minutes, so 01_live_collector reads those files instead of calling GBFS.
 # ---------------------------------------------------------------------------
-GBFS_STATUS_URLS = [
-    "https://gbfs.citibikenyc.com/gbfs/en/station_status.json",
-    "https://gbfs.lyft.com/gbfs/2.3/bkn/en/station_status.json",
-]
-GBFS_INFO_URLS = [
-    "https://gbfs.citibikenyc.com/gbfs/en/station_information.json",
-    "https://gbfs.lyft.com/gbfs/2.3/bkn/en/station_information.json",
-]
-HTTP_TIMEOUT_S = 20
-HTTP_RETRIES = 3
-MIN_STATIONS_EXPECTED = 1000             # sanity floor for a valid payload
-SAVE_RAW_JSON = True                     # keep bronze copies for replay/audit
+RAW_STATUS_PATH = "/Volumes/citibike_project/citibike/raw/station_status"
+
+# ---------------------------------------------------------------------------
+# Public results page (15_publish_page): class S3 bucket, team folder, secret scope
+# with keys "aws-access-key-id" / "aws-secret-access-key".  No key is stored in code.
+# ---------------------------------------------------------------------------
+S3_BUCKET = "cuny-sps-citibike-archive"
+S3_REGION = "us-west-2"
+S3_PUBLIC_PREFIX = "contributions/team-1/public"
+AWS_SECRET_SCOPE = "team-1-aws"
 
 # ---------------------------------------------------------------------------
 # Prediction problem (proposal §1, §3)
@@ -91,7 +108,7 @@ ASOF_TOLERANCE_MIN = 10                  # a state "at T" = latest snapshot in (
 LAG_STEPS = [1, 2, 4]                    # lags in GRID_MIN units -> t-15, t-30, t-60
 
 # Station selection (proposal §6: 50–100 stations)
-N_STATIONS = 100
+N_STATIONS = 100                         # mvp scope only; full scope keeps every eligible station
 MIN_COVERAGE = 0.90                      # share of grid times with a fresh snapshot
 SELECTION_SEED = 622                     # deterministic tie-break / random half
 
@@ -113,18 +130,35 @@ PRIOR_SMOOTHING_M = 20                   # Bayesian smoothing for station x hour
 PRIOR_OOF_FOLD_DAYS = 7                  # training rows get out-of-fold priors from other 7-day blocks
 RANDOM_STATE = 622
 
-# Weather:
+# Evaluation rows pulled to pandas per split (validation, test).  None = every row.
+# Sampling keeps or drops whole station-days by hash, so it is deterministic and
+# keeps empty/full episodes (and their onsets) intact.  The full network has about
+# 1.3M rows per week; the cap is a memory guard for serverless, not a design choice.
+EVAL_MAX_ROWS = None if SCOPE == "mvp" else 1_500_000
 
-WEATHER_FORECAST_TABLE = "workspace.default.weather_forecast_history"
-WEATHER_MAPPING_TABLE = "workspace.default.station_forecast_mapping"
+# Full scope: event-rate tiers used as strata in 06 (share of eligible stations per tier).
+FULL_TIERS = 3                           # tertiles: low / mid / high event rate
+
+# ---------------------------------------------------------------------------
+# Weather forecasts (wf_01_collect_area_forecasts, hourly job).  Area-level Open-Meteo
+# forecasts on a WEATHER_GRID_DEG grid; each station maps to one area.  Kept in
+# the team schema with every other table.
+# ---------------------------------------------------------------------------
+WEATHER_FORECAST_TABLE = fq("weather_forecast_history")
+WEATHER_MAPPING_TABLE = fq("station_forecast_mapping")
+WEATHER_LOCATIONS_TABLE = fq("weather_forecast_locations")
+WEATHER_GRID_DEG = 0.02                  # ~2 km request grid (our grouping, not the weather model's grid)
+WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHER_API_MODEL = "gfs_seamless"
+WEATHER_FORECAST_HOURS = 24
 
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
 TARGETS = ["empty", "full"]
-MODEL_NAMES = {t: fq(f"citibike_{t}_15m") for t in TARGETS}
+MODEL_NAMES = {t: fq_out(f"citibike_{t}_15m") for t in TARGETS}
 MODEL_ALIAS = "champion"
-EXPERIMENT_NAME = "citibike_availability_15m"   # created under the user's home folder
+EXPERIMENT_NAME = "citibike_availability_15m" + ("" if SCOPE == "mvp" else "_full")   # under the user's home folder
 
 # ---------------------------------------------------------------------------
 # Monitoring thresholds
@@ -142,15 +176,18 @@ T = {
     "collector_runs": fq("collector_runs"),
     "std_status_hist": fq("std_station_status_hist"),
     "std_info": fq("std_station_info"),
-    "mvp_stations": fq("mvp_stations"),
-    "station_quality": fq("station_quality"),
-    "features_labels": fq("features_labels_15m"),
-    "split_config": fq("split_config"),
-    "station_priors": fq("station_priors"),
-    "test_predictions": fq("test_predictions"),
-    "model_comparison": fq("model_comparison"),
-    "calibration_bins": fq("calibration_bins"),
+    "mvp_stations": fq_out("mvp_stations"),
+    "station_quality": fq_out("station_quality"),
+    "features_labels": fq_out("features_labels_15m"),
+    "split_config": fq_out("split_config"),
+    "station_priors": fq_out("station_priors"),
+    "test_predictions": fq_out("test_predictions"),
+    "model_comparison": fq_out("model_comparison"),
+    "calibration_bins": fq_out("calibration_bins"),
     "predictions": fq("predictions"),
     "live_outcomes": fq("live_outcomes"),
     "monitoring_log": fq("monitoring_log"),
+    # full scope only: every station's features before selection, and step runtimes
+    "features_labels_all": fq_out("features_labels_15m_all"),
+    "run_timings": fq_out("run_timings"),
 }

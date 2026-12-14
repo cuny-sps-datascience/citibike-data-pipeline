@@ -436,9 +436,212 @@ def select_stations(quality: DataFrame, live_ids: DataFrame | None, cfg=C) -> Da
     return hi.unionByName(rnd).withColumn("selected_at", F.current_timestamp())
 
 
+def live_station_ids(spark: SparkSession, cfg=C, fallback: str | None = None):
+    """Station ids seen in the live feed, or None if no live table exists yet.
+
+    Reads this project's live table first; `fallback` covers a teammate whose
+    live table lives elsewhere.
+    """
+    for table in (cfg.T["live_status"], fallback):
+        if table and spark.catalog.tableExists(table):
+            print(f"live-feed station filter: {table}")
+            return spark.table(table).select("station_id").distinct()
+    return None
+
+
+def select_stations_full(quality: DataFrame, live_ids: DataFrame | None, cfg=C) -> DataFrame:
+    """Full network: every station with coverage >= MIN_COVERAGE that is in the live feed.
+
+    `selection_stratum` holds an event-rate tier (low / mid / high, by ntile over
+    empty_rate + full_rate) so results can still be broken out by how often a
+    station runs empty or full.
+    """
+    from pyspark.sql import Window
+    q = quality.where(F.col("coverage") >= cfg.MIN_COVERAGE)
+    if live_ids is not None:
+        q = q.join(live_ids.select("station_id").distinct(), "station_id", "inner")
+    q = q.withColumn("event_rate", F.coalesce("empty_rate", F.lit(0)) + F.coalesce("full_rate", F.lit(0)))
+    names = {1: "low_event_rate", 2: "mid_event_rate", 3: "high_event_rate"} if cfg.FULL_TIERS == 3 else {}
+    tier = F.ntile(cfg.FULL_TIERS).over(Window.orderBy("event_rate", "station_id"))
+    q = q.withColumn("_tier", tier)
+    stratum = F.coalesce(*(F.when(F.col("_tier") == k, F.lit(v)) for k, v in names.items()),
+                         F.concat(F.lit("tier_"), F.col("_tier").cast("string")))
+    return q.withColumn("selection_stratum", stratum).drop("_tier").withColumn("selected_at", F.current_timestamp())
+
+
+def sample_station_days(sdf: DataFrame, max_rows: int | None, seed: int, n: int | None = None) -> tuple[DataFrame, float]:
+    """Deterministically keep whole (station, UTC day) blocks so that ~max_rows remain.
+
+    Hash-based, so the same rows are chosen on every run and for every model.
+    Returns (frame, kept_fraction).  max_rows=None keeps everything.
+    """
+    if max_rows is None:
+        return sdf, 1.0
+    n = sdf.count() if n is None else n
+    if n <= max_rows:
+        return sdf, 1.0
+    frac = max_rows / n
+    h = F.abs(F.xxhash64("station_id", F.to_date("prediction_time_utc"), F.lit(seed))) % 1_000_000
+    return sdf.where(h < F.lit(int(frac * 1_000_000))), frac
+
+
+# ---------------------------------------------------------------------------
+# Station x hour priors computed in Spark (scale to the full network).
+# Equivalent to fit_priors / fit_priors_oof below, but counted on ALL training
+# rows in Spark, so priors are not thinned by the pandas training sample.
+# ---------------------------------------------------------------------------
+PRIOR_KEYS = ["station_id", "hour_local", "is_weekend"]
+
+
+def prior_fold(t, t0, fold_days: int):
+    """7-day block index; works on a Spark column or a pandas Series of timestamps."""
+    if isinstance(t, pd.Series):
+        return ((pd.to_datetime(t) - pd.Timestamp(t0)) // pd.Timedelta(days=fold_days)).astype(int)
+    secs = F.unix_timestamp(t) - F.unix_timestamp(F.lit(t0).cast("timestamp"))
+    return F.floor(secs / F.lit(fold_days * 86400)).cast("int")
+
+
+def prior_counts_spark(train_sdf: DataFrame, t0, fold_days: int) -> pd.DataFrame:
+    """Counts by station x hour x weekend x fold (small: ~stations*48*folds rows)."""
+    return (train_sdf.withColumn("fold", prior_fold(F.col("prediction_time_utc"), t0, fold_days))
+                     .groupBy(*PRIOR_KEYS, "fold")
+                     .agg(F.count("*").alias("n"), F.sum("empty_label").alias("e"), F.sum("full_label").alias("f"))
+                     .toPandas())
+
+
+def priors_from_counts(counts: pd.DataFrame, m: float) -> pd.DataFrame:
+    """Same output as fit_priors, from prior_counts_spark counts (all folds)."""
+    agg = counts.groupby(PRIOR_KEYS)[["n", "e", "f"]].sum().reset_index()
+    g_empty, g_full = agg["e"].sum() / agg["n"].sum(), agg["f"].sum() / agg["n"].sum()
+    agg["prior_empty"] = (agg["e"] + m * g_empty) / (agg["n"] + m)
+    agg["prior_full"] = (agg["f"] + m * g_full) / (agg["n"] + m)
+    agg["global_empty"], agg["global_full"] = g_empty, g_full
+    return agg[[*PRIOR_KEYS, "n", "prior_empty", "prior_full", "global_empty", "global_full"]]
+
+
+def oof_priors_from_counts(df: pd.DataFrame, counts: pd.DataFrame, m: float, t0, fold_days: int) -> tuple[np.ndarray, np.ndarray]:
+    """Out-of-fold priors for training rows in `df`: all-train counts minus the row's own fold.
+
+    Matches fit_priors_oof (global rate also excludes the row's fold; a key unseen
+    outside the fold falls back to that global rate).
+    """
+    if counts["fold"].nunique() < 2:
+        raise ValueError("out-of-fold priors need at least two folds; shorten PRIOR_OOF_FOLD_DAYS")
+    tot = counts.groupby(PRIOR_KEYS)[["n", "e", "f"]].sum().add_suffix("_tot").reset_index()
+    fold_tot = counts.groupby("fold")[["n", "e", "f"]].sum().add_suffix("_fold").reset_index()
+    N, E, Fs = counts["n"].sum(), counts["e"].sum(), counts["f"].sum()
+    x = df[PRIOR_KEYS].copy()
+    x["fold"] = prior_fold(df["prediction_time_utc"], t0, fold_days).to_numpy()
+    x = (x.merge(counts, on=[*PRIOR_KEYS, "fold"], how="left")
+          .merge(tot, on=PRIOR_KEYS, how="left")
+          .merge(fold_tot, on="fold", how="left"))       # left merges keep df's row order
+    x[["n", "e", "f"]] = x[["n", "e", "f"]].fillna(0)
+    x[["n_tot", "e_tot", "f_tot"]] = x[["n_tot", "e_tot", "f_tot"]].fillna(0)
+    g_e = (E - x["e_fold"]) / (N - x["n_fold"])
+    g_f = (Fs - x["f_fold"]) / (N - x["n_fold"])
+    n_out = x["n_tot"] - x["n"]
+    pe = (x["e_tot"] - x["e"] + m * g_e) / (n_out + m)
+    pf = (x["f_tot"] - x["f"] + m * g_f) / (n_out + m)
+    return pe.to_numpy(), pf.to_numpy()
+
+
+def episode_lengths_spark(fl: DataFrame, state_col: str) -> pd.DataFrame:
+    """Run lengths (in grid steps) of consecutive 1s per station, ordered by time.
+
+    Gaps-and-islands in Spark; null (ineligible) breaks a run.  Same result as
+    run_lengths in 06 applied per station, without pulling every row to pandas.
+    """
+    from pyspark.sql import Window
+    w_all = Window.partitionBy("station_id").orderBy("prediction_time_utc")
+    w_val = Window.partitionBy("station_id", "_v").orderBy("prediction_time_utc")
+    v = F.when(F.col(state_col) == 1, F.lit(1)).otherwise(F.lit(0))   # null / NaN / 0 all break a run
+    return (fl.select("station_id", "prediction_time_utc", v.alias("_v"))
+              .withColumn("_g", F.row_number().over(w_all) - F.row_number().over(w_val))
+              .where("_v = 1").groupBy("station_id", "_g").agg(F.count("*").alias("steps"))
+              .select("steps").toPandas())
+
+
+class StepTimer:
+    """Wall-clock timing of notebook steps, appended to T['run_timings'] (cost evidence)."""
+
+    def __init__(self, notebook: str, cfg=C):
+        import time
+        self._time, self.cfg, self.notebook = time, cfg, notebook
+        self.rows, self._t0, self._name = [], None, None
+
+    def start(self, name: str):
+        self._name, self._t0 = name, self._time.time()
+
+    def stop(self, rows: int | None = None, **extra):
+        sec = self._time.time() - self._t0
+        self.rows.append({"notebook": self.notebook, "step": self._name, "seconds": round(sec, 1),
+                          "rows": int(rows) if rows is not None else None,
+                          "detail": json.dumps(extra, default=str) if extra else None})
+        print(f"[timing] {self.notebook} · {self._name}: {sec:,.1f}s" + (f" · {rows:,} rows" if rows is not None else ""))
+        return sec
+
+    def save(self, spark: SparkSession):
+        import datetime as _dt
+        if not self.rows:
+            return pd.DataFrame()
+        now, rt = _dt.datetime.utcnow(), runtime_info()
+        records = [(r["notebook"], r["step"], float(r["seconds"]), int(r["rows"]) if r["rows"] is not None else None,
+                    r["detail"], self.cfg.SCOPE, now, rt) for r in self.rows]      # plain Python values: missing rows -> NULL
+        df = pd.DataFrame(records, columns=["notebook", "step", "seconds", "rows", "detail", "scope", "run_ts", "runtime"])
+        (spark.createDataFrame(records, schema="notebook string, step string, seconds double, rows long, detail string, "
+                                          "scope string, run_ts timestamp, runtime string")
+              .write.mode("append").option("mergeSchema", "true").saveAsTable(self.cfg.T["run_timings"]))
+        return df
+
+
 # ===========================================================================
 # Pandas-side modelling helpers (pure functions, unit-testable)
 # ===========================================================================
+def _weighted_ap(y_s, w, starts):
+    """Average precision on scores pre-sorted descending, with row weights; ties grouped like sklearn."""
+    pos_w = np.add.reduceat(w * y_s, starts)
+    all_w = np.add.reduceat(w, starts)
+    tp, n = np.cumsum(pos_w), np.cumsum(all_w)
+    if tp[-1] <= 0:
+        return np.nan
+    prec = np.divide(tp, n, out=np.zeros_like(tp), where=n > 0)
+    return float(np.sum(prec * pos_w) / tp[-1])
+
+
+def paired_bootstrap(y, p_new, p_old, block, n_boot: int = 200, seed: int = 622) -> dict:
+    """Point estimates and 95% CIs for ΔBrier and ΔPR-AUC (new − old), resampling whole blocks
+    (e.g. station-days) with the same draws for both models."""
+    from sklearn.metrics import average_precision_score, brier_score_loss
+    y = np.asarray(y, float); p_new = np.asarray(p_new, float); p_old = np.asarray(p_old, float)
+    b = pd.factorize(np.asarray(block))[0]; nb = b.max() + 1
+    r = np.random.default_rng(seed)
+    counts = np.stack([np.bincount(r.integers(0, nb, nb), minlength=nb) for _ in range(n_boot)]).astype(float)
+    se_d = np.bincount(b, (p_new - y) ** 2 - (p_old - y) ** 2, nb)
+    n_b = np.bincount(b, minlength=nb)
+    d_brier = (counts @ se_d) / (counts @ n_b)
+    prepared = []
+    for p in (p_new, p_old):
+        o = np.argsort(-p, kind="stable"); ps = p[o]
+        prepared.append((y[o], b[o], np.r_[0, np.flatnonzero(np.diff(ps)) + 1]))
+    d_ap = np.array([_weighted_ap(prepared[0][0], c[prepared[0][1]], prepared[0][2])
+                     - _weighted_ap(prepared[1][0], c[prepared[1][1]], prepared[1][2]) for c in counts])
+    q = lambda v: (float(np.nanpercentile(v, 2.5)), float(np.nanpercentile(v, 97.5)))
+    return {"d_brier": float(brier_score_loss(y, p_new) - brier_score_loss(y, p_old)), "d_brier_ci": q(d_brier),
+            "d_pr_auc": float(average_precision_score(y, p_new) - average_precision_score(y, p_old)),
+            "d_pr_auc_ci": q(d_ap)}
+
+
+def bootstrap_verdict(bs: dict) -> str:
+    """'better' / 'worse' / 'mixed' / 'no clear difference' from paired_bootstrap output."""
+    better = bs["d_brier_ci"][1] < 0 or bs["d_pr_auc_ci"][0] > 0
+    worse = bs["d_brier_ci"][0] > 0 or bs["d_pr_auc_ci"][1] < 0
+    if better and not worse:
+        return "better"
+    if worse and not better:
+        return "worse"
+    return "mixed" if better else "no clear difference"
+
+
 def compute_split(times: pd.Series, cfg=C) -> dict:
     tmax = pd.Timestamp(times.max())
     test_start = pd.Timestamp(cfg.TEST_START_UTC) if cfg.TEST_START_UTC else (tmax - pd.Timedelta(days=cfg.TEST_DAYS)).floor("D")
@@ -630,3 +833,105 @@ def add_weather(bike_features: DataFrame, cfg=C) -> DataFrame:
         FROM weather_matches
         WHERE weather_match_rank = 1
     """)
+
+
+# ===========================================================================
+# Forecast weather features (Maxfield's area-level Open-Meteo forecasts)
+# ===========================================================================
+# Every value comes from ONE forecast snapshot per (area, t): the newest snapshot
+# retrieved at or before t (what we would actually have at prediction time), and
+# no older than WEATHER_MAX_FORECAST_AGE_H.  Open-Meteo's hourly precipitation at
+# valid time H is the total over the hour ending at H, so:
+#   hour containing t   (h0 .. h0+1)  -> valid_at = h0 + 1 h   -> wx_precip_now_mm
+#   the hour after that (h0+1 .. h0+2) -> valid_at = h0 + 2 h   -> wx_precip_next_mm
+# Temperature / wind are instantaneous: taken at the hour nearest the target time t + HORIZON_MIN.
+# Rows with no forecast (e.g. before collection began) keep NULL weather; never fill with zeros.
+WEATHER_FEATURES = [
+    "wx_temp_c", "wx_wind_kmh", "wx_gust_kmh",
+    "wx_precip_now_mm", "wx_precip_next_mm", "wx_rain_intensity_mm",
+    "wx_rain_now", "wx_rain_next", "wx_rain_starting", "wx_rain_stopping",
+    "wx_rain_x_tod_sin", "wx_rain_x_tod_cos", "wx_rain_x_peak",
+    "wx_forecast_age_min",
+]
+WEATHER_RAIN_MM = 0.1            # an hour with at least this much precipitation counts as rainy
+WEATHER_MAX_FORECAST_AGE_H = 6   # ignore snapshots older than this (collector outage -> NULL weather)
+WEATHER_MODEL = "gfs_seamless"
+
+
+def add_forecast_features(df: DataFrame, cfg=C, model: str = WEATHER_MODEL,
+                          max_age_h: int = WEATHER_MAX_FORECAST_AGE_H) -> DataFrame:
+    """Attach WEATHER_FEATURES to rows keyed on (station_id, prediction_time_utc).
+
+    Uses only forecasts with retrieved_at_utc <= prediction_time_utc (no look-ahead).
+    Needs columns station_id, prediction_time_utc, hour_local, is_weekend, tod_sin, tod_cos
+    (all produced by build_features_labels).  Returns every input row exactly once.
+    """
+    spark = df.sparkSession
+    t = "prediction_time_utc"
+    mapping = (spark.table(cfg.WEATHER_MAPPING_TABLE)
+                    .select(F.col("station_id").cast("string").alias("station_id"), "forecast_location_id")
+                    .dropDuplicates(["station_id"]))
+    fc = (spark.table(cfg.WEATHER_FORECAST_TABLE)
+               .where(F.col("model") == model)
+               .select("forecast_location_id",
+                       F.col("retrieved_at_utc").cast("timestamp").alias("wx_retrieved_at_utc"),
+                       F.col("valid_at_utc").cast("timestamp").alias("valid_at_utc"),
+                       F.col("temperature_2m").cast("double").alias("temp"),
+                       F.col("precipitation").cast("double").alias("precip"),
+                       F.col("wind_speed_10m").cast("double").alias("wind"),
+                       F.col("wind_gusts_10m").cast("double").alias("gust")))
+
+    # 1) which (area, t) pairs we need, and the newest snapshot retrieved at or before t
+    need = (df.select("station_id", t).distinct()
+              .join(F.broadcast(mapping), "station_id")
+              .select("forecast_location_id", t).distinct())
+    runs = fc.select("forecast_location_id", "wx_retrieved_at_utc").distinct()
+    snap = (need.join(runs, "forecast_location_id")
+                .where((F.col("wx_retrieved_at_utc") <= F.col(t))
+                       & (F.col("wx_retrieved_at_utc") > F.col(t) - F.expr(f"INTERVAL {max_age_h} HOURS")))
+                .groupBy("forecast_location_id", t)
+                .agg(F.max("wx_retrieved_at_utc").alias("wx_retrieved_at_utc")))
+
+    # 2) read the hours we need from that one snapshot
+    h0 = F.date_trunc("hour", F.col(t))
+    v_now = h0 + F.expr("INTERVAL 1 HOUR")
+    v_next = h0 + F.expr("INTERVAL 2 HOURS")
+    v_target = F.date_trunc("hour", F.col(t) + F.expr(f"INTERVAL {cfg.HORIZON_MIN + 30} MINUTES"))   # nearest hour to t+h
+    wx = (snap.join(fc, ["forecast_location_id", "wx_retrieved_at_utc"])
+              .groupBy("forecast_location_id", t, "wx_retrieved_at_utc")
+              .agg(F.max(F.when(F.col("valid_at_utc") == v_now, F.col("precip"))).alias("wx_precip_now_mm"),
+                   F.max(F.when(F.col("valid_at_utc") == v_next, F.col("precip"))).alias("wx_precip_next_mm"),
+                   F.max(F.when(F.col("valid_at_utc") == v_target, F.col("temp"))).alias("wx_temp_c"),
+                   F.max(F.when(F.col("valid_at_utc") == v_target, F.col("wind"))).alias("wx_wind_kmh"),
+                   F.max(F.when(F.col("valid_at_utc") == v_target, F.col("gust"))).alias("wx_gust_kmh")))
+
+    # 3) back onto every input row, then derived features
+    out = (df.join(F.broadcast(mapping), "station_id", "left")
+             .join(wx, ["forecast_location_id", t], "left")
+             .drop("forecast_location_id"))
+    rain_now = (F.col("wx_precip_now_mm") >= WEATHER_RAIN_MM).cast("int")
+    rain_next = (F.col("wx_precip_next_mm") >= WEATHER_RAIN_MM).cast("int")
+    peak = ((F.col("is_weekend") == 0)
+            & (F.col("hour_local").between(7, 9) | F.col("hour_local").between(16, 19))).cast("int")
+    return (out
+            .withColumn("wx_rain_now", rain_now)
+            .withColumn("wx_rain_next", rain_next)
+            .withColumn("wx_rain_starting", ((F.col("wx_rain_now") == 0) & (F.col("wx_rain_next") == 1)).cast("int"))
+            .withColumn("wx_rain_stopping", ((F.col("wx_rain_now") == 1) & (F.col("wx_rain_next") == 0)).cast("int"))
+            .withColumn("wx_rain_intensity_mm", F.greatest("wx_precip_now_mm", "wx_precip_next_mm"))
+            .withColumn("wx_rain_x_tod_sin", F.col("wx_rain_now") * F.col("tod_sin"))
+            .withColumn("wx_rain_x_tod_cos", F.col("wx_rain_now") * F.col("tod_cos"))
+            .withColumn("wx_rain_x_peak", F.col("wx_rain_now") * peak)
+            .withColumn("wx_forecast_age_min",
+                        (F.unix_timestamp(t) - F.unix_timestamp("wx_retrieved_at_utc")) / 60.0))
+
+
+def weather_coverage(df: DataFrame) -> dict:
+    """Share of rows with a forecast, and a hard leakage check (must be 0)."""
+    r = df.agg(F.count("*").alias("rows"),
+               F.count("wx_retrieved_at_utc").alias("rows_with_forecast"),
+               F.sum(F.when(F.col("wx_retrieved_at_utc") > F.col("prediction_time_utc"), 1).otherwise(0))
+                .alias("forecast_after_t")).first().asDict()
+    r["forecast_after_t"] = int(r["forecast_after_t"] or 0)
+    r["share_with_forecast"] = r["rows_with_forecast"] / r["rows"] if r["rows"] else float("nan")
+    return r
