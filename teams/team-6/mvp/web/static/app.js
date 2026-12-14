@@ -4,12 +4,17 @@
    If the server also has /api/scheduled (the saved hourly batch), its latest forecast is shown;
    if it does not, that card stays hidden.
    Station coordinates come from /assets/stations-geo.json (built from the model bundle's
-   stations.parquet). Live counts for the map come straight from the Citi Bike GBFS feed. */
+   stations.parquet). Live counts for the map come straight from the Citi Bike GBFS feed,
+   matched by short station ID the same way scripts/live_bike.py does on the server.
+   The selected station refreshes every few minutes and rolls forward when the hour changes. */
 
 const $ = (id) => document.getElementById(id);
 const NY = "America/New_York";
 const HOURS = 8;
 const GBFS_STATUS = "https://gbfs.lyft.com/gbfs/1.1/bkn/en/station_status.json";
+const GBFS_INFO = "https://gbfs.lyft.com/gbfs/1.1/bkn/en/station_information.json";
+const LIVE_REFRESH_MS = 5 * 60_000;     // next-hour estimate and the station's bikes and docks
+const FEED_IDS_MAX_AGE_MS = 15 * 60_000; // station_information changes rarely
 const SVG_NS = "http://www.w3.org/2000/svg";
 const one = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const signed = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: "exceptZero" });
@@ -17,11 +22,13 @@ const clockFmt = new Intl.DateTimeFormat("en-US", { timeZone: NY, hour: "numeric
 const topFmt = new Intl.DateTimeFormat("en-US", { timeZone: NY, weekday: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
 const dayFmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 const stampFmt = new Intl.DateTimeFormat("en-US", { timeZone: NY, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const wallFmt = new Intl.DateTimeFormat("en-CA", { timeZone: NY, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" });
 
 const state = {
   stations: [], byId: new Map(), hours: [], selected: null, hour: 0, version: 0,
   live: null, outlook: [], weather: new Map(), scenario: null, scenarioTimer: null,
-  gbfs: new Map(), map: null, markers: new Map(), scheduledOff: false,
+  gbfs: new Map(), feedIds: new Map(), feedIdsAt: 0, notInFeed: new Set(),
+  map: null, markers: new Map(), scheduledOff: false, loadedHour: 0,
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -51,21 +58,39 @@ async function api(path, options) {
 }
 const post = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-/* New York wall-clock hours, starting from the server's suggested next hour. */
+/* A New York wall-clock hour is usable only if it happens exactly once. The spring-forward
+   hour never happens and the fall-back hour happens twice; the server rejects both. */
+function wallKey(date) {
+  const p = Object.fromEntries(wallFmt.formatToParts(date).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:00`;
+}
+function happensOnce(target) {
+  const [y, m, d] = target.slice(0, 10).split("-").map(Number);
+  const naive = Date.UTC(y, m - 1, d, Number(target.slice(11, 13)));
+  // New York is UTC-4 or UTC-5, so those are the only two instants that can carry this label.
+  return [4, 5].filter((offset) => wallKey(new Date(naive + offset * 3_600_000)) === target).length === 1;
+}
+
+/* New York wall-clock hours, starting from the server's suggested next hour,
+   skipping any hour that daylight-saving time removes or repeats. */
 function buildHours(first, count) {
   const [y, m, d] = first.slice(0, 10).split("-").map(Number);
   const h0 = Number(first.slice(11, 13));
-  return Array.from({ length: count }, (_, i) => {
+  const hours = [];
+  for (let i = 0; hours.length < count && i < count + 4; i++) {
     const t = new Date(Date.UTC(y, m - 1, d, h0 + i));
+    const target = t.toISOString().slice(0, 13) + ":00";
+    if (!happensOnce(target)) continue;
     const hour = t.getUTCHours();
-    return {
-      target: t.toISOString().slice(0, 13) + ":00",
+    hours.push({
+      target,
       hour,
       label: (hour % 12 || 12) + (hour < 12 ? " AM" : " PM"),
       day: dayFmt.format(t),
       isDay: hour >= 7 && hour < 17,
-    };
-  });
+    });
+  }
+  return hours;
 }
 function hourRange(hour) {
   const a = hour % 12 || 12, b = (hour + 1) % 12 || 12;
@@ -89,22 +114,25 @@ function markerScale() {
   return Math.max(0.5, Math.min(1.3, 0.55 + (zoom - 13) * 0.25));
 }
 function markerStyle(s) {
-  const live = state.gbfs.get(s.uuid);
+  const live = state.gbfs.get(s.id);
   const selected = s.id === state.selected;
+  const missing = state.notInFeed.has(s.id);
   const bikes = live ? live.bikes : null;
   return {
     radius: Math.max(4, (bikes == null ? 7 : Math.max(6, Math.min(17, 5 + Math.sqrt(bikes) * 1.9))) * markerScale()),
-    color: selected ? "#ffffff" : bikes === 0 ? "#8191a5" : bikes == null ? "#5c6c81" : "#0b1017",
+    color: selected ? "#ffffff" : missing ? "#c58b3c" : bikes === 0 ? "#8191a5" : bikes == null ? "#5c6c81" : "#0b1017",
     weight: selected ? 3 : 2,
+    dashArray: missing ? "3 3" : null,
     fillColor: bikes == null ? "#5c6c81" : "#338ced",
-    fillOpacity: bikes === 0 ? 0 : bikes == null ? 0.6 : 0.92,
+    fillOpacity: missing || bikes === 0 ? 0 : bikes == null ? 0.6 : 0.92,
   };
 }
 function tooltipFor(s) {
   const box = el("div");
   box.append(el("b", null, s.name));
-  const live = state.gbfs.get(s.uuid);
-  box.append(el("span", null, live ? `${live.bikes} bikes · ${live.docks} open docks` : "Live count unavailable"));
+  const live = state.gbfs.get(s.id);
+  box.append(el("span", null, live ? `${live.bikes} bikes · ${live.docks} open docks`
+    : state.notInFeed.has(s.id) ? "Not in the live Citi Bike feed right now" : "Live count unavailable"));
   return box;
 }
 function initMap() {
@@ -140,17 +168,40 @@ function refreshMarkers() {
   }
   state.markers.get(state.selected)?.bringToFront();
 }
+/* Short station ID (the trip-file ID the model uses) -> live feed station_id.
+   Same rule as station_ids() in scripts/live_bike.py: keep a pair only when both are unique. */
+async function refreshFeedIds() {
+  if (state.feedIds.size && Date.now() - state.feedIdsAt < FEED_IDS_MAX_AGE_MS) return;
+  const info = await fetch(GBFS_INFO, { cache: "no-store" }).then((r) => r.json());
+  const stations = info.data.stations.filter((x) => x.short_name);
+  const tally = (key) => stations.reduce((m, x) => m.set(key(x), (m.get(key(x)) || 0) + 1), new Map());
+  const shorts = tally((x) => String(x.short_name)), ids = tally((x) => x.station_id);
+  state.feedIds = new Map(stations
+    .filter((x) => shorts.get(String(x.short_name)) === 1 && ids.get(x.station_id) === 1)
+    .map((x) => [String(x.short_name), x.station_id]));
+  state.feedIdsAt = Date.now();
+}
 async function refreshGbfs() {
   try {
+    // If station_information can't load, fall back to the IDs stored in the bundle.
+    await refreshFeedIds().catch(() => {});
     const feed = await fetch(GBFS_STATUS, { cache: "no-store" }).then((r) => r.json());
-    const wanted = new Set(state.stations.map((s) => s.uuid));
-    state.gbfs = new Map(feed.data.stations.filter((x) => wanted.has(x.station_id)).map((x) => [x.station_id, {
-      bikes: x.num_bikes_available, ebikes: x.num_ebikes_available ?? 0, docks: x.num_docks_available,
-    }]));
-    $("map-updated").textContent = "Live counts updated " + clockFmt.format(new Date(feed.last_updated * 1000));
+    const rows = new Map(feed.data.stations.map((x) => [x.station_id, x]));
+    const gbfs = new Map(), notInFeed = new Set();
+    for (const s of state.stations) {
+      const feedId = state.feedIds.size ? state.feedIds.get(s.id) : s.uuid;
+      const x = feedId && rows.get(feedId);
+      if (x) gbfs.set(s.id, { bikes: x.num_bikes_available, ebikes: x.num_ebikes_available ?? 0, docks: x.num_docks_available });
+      else notInFeed.add(s.id);
+    }
+    state.gbfs = gbfs;
+    state.notInFeed = notInFeed;
+    const missing = notInFeed.size ? ` · ${notInFeed.size} ${notInFeed.size === 1 ? "station is" : "stations are"} not in the live feed` : "";
+    $("map-updated").textContent = "Live counts updated " + clockFmt.format(new Date(feed.last_updated * 1000)) + missing;
   } catch {
     $("map-updated").textContent = "Live map counts are unavailable right now.";
   }
+  $("legend-missing").hidden = !state.notInFeed.size;
   refreshMarkers();
   renderChips();
 }
@@ -168,7 +219,7 @@ function renderChips() {
   const s = state.byId.get(state.selected);
   if (!s) return;
   const status = state.live?.station_status;
-  const feed = state.gbfs.get(s.uuid);
+  const feed = state.gbfs.get(s.id);
   box.replaceChildren();
   if (status && (status.state === "open" || status.state === "closed")) {
     box.append(chip("bike", status.bikes, status.bikes === 1 ? "bike" : "bikes"));
@@ -177,7 +228,8 @@ function renderChips() {
     if (status.state === "closed") box.append(chip(null, null, "Rentals closed", "warn"));
     box.append(chip(null, null, "Reported " + clockFmt.format(new Date(status.reported_at)), "quiet"));
   } else if (status) {
-    box.append(chip(null, null, status.state === "stale" ? "Live station status is stale" : "Live station status is unavailable", "warn"));
+    box.append(chip(null, null, status.state === "stale" ? "Live station status is stale"
+      : state.notInFeed.has(s.id) ? "Not in the live Citi Bike feed right now" : "Live station status is unavailable", "warn"));
   } else if (feed) {
     box.append(chip("bike", feed.bikes, feed.bikes === 1 ? "bike" : "bikes"));
     box.append(chip("dock", feed.docks, feed.docks === 1 ? "open dock" : "open docks"));
@@ -347,7 +399,7 @@ for (const id of ["s-temp", "s-wind", "s-rain", "s-snow"]) {
 $("reset").addEventListener("click", () => { clearTimeout(state.scenarioTimer); syncSliders(); renderDetail(); });
 
 /* ------------------------------------------------------------------- loading */
-async function loadLive(version) {
+async function loadLive(version, { background = false } = {}) {
   let live;
   try {
     live = await api("/api/live?" + new URLSearchParams({ station: state.selected }));
@@ -355,6 +407,7 @@ async function loadLive(version) {
     live = { error: error.message };
   }
   if (version !== state.version) return;
+  if (background && live.error && state.live && !state.live.error) return;  // keep the last good estimate
   state.live = live;
   renderNow();
   renderChips();
@@ -413,6 +466,33 @@ async function loadScheduled(version) {
   }
   if (version === state.version) renderScheduled(result);
 }
+/* When the hour changes, ask the server for the new next hour and rebuild the outlook
+   for the selected station, keeping the selected hour if it is still in range. */
+async function rollHours() {
+  const hourNow = Math.floor(Date.now() / 3_600_000);
+  let data;
+  try { data = await api("/api/stations"); } catch { return; }  // try again next minute
+  state.loadedHour = hourNow;
+  if (!state.selected || data.suggested_target === state.hours[0]?.target) return;
+  const kept = state.outlook[state.hour]?.target;
+  state.hours = buildHours(data.suggested_target, HOURS);
+  state.weather.clear();
+  state.version += 1;
+  state.outlook = state.hours.map((h) => ({ ...h, status: "loading" }));
+  state.hour = Math.max(0, state.outlook.findIndex((h) => h.target === kept));
+  state.scenario = null;
+  clearTimeout(state.scenarioTimer);
+  syncSliders();
+  renderStrip(); renderDetail();
+  loadLive(state.version, { background: true });
+  loadOutlook(state.version);
+  loadScheduled(state.version);
+}
+function refreshSelected() {
+  if (document.hidden || !state.selected) return;
+  if (Math.floor(Date.now() / 3_600_000) !== state.loadedHour) rollHours();
+  else loadLive(state.version, { background: true });
+}
 function selectHour(i) {
   if (i === state.hour) return;
   state.hour = i;
@@ -455,7 +535,7 @@ async function init() {
   try {
     [data, geo] = await Promise.all([
       api("/api/stations"),
-      fetch("/assets/stations-geo.json?v=4").then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetch("/assets/stations-geo.json?v=5").then((r) => (r.ok ? r.json() : [])).catch(() => []),
     ]);
   } catch (error) {
     $("station").replaceChildren(new Option("Stations could not load"));
@@ -475,6 +555,18 @@ async function init() {
   refreshGbfs();
   setInterval(refreshGbfs, 60000);
   setInterval(() => { if (!document.hidden) loadScheduled(state.version); }, 60000);
+  state.loadedHour = Math.floor(Date.now() / 3_600_000);
+  let lastLive = Date.now();
+  setInterval(() => {
+    // Every minute: roll forward at the top of the hour, otherwise refresh every few minutes.
+    if (Math.floor(Date.now() / 3_600_000) !== state.loadedHour || Date.now() - lastLive >= LIVE_REFRESH_MS) {
+      lastLive = Date.now();
+      refreshSelected();
+    }
+  }, 60_000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { lastLive = Date.now(); refreshSelected(); refreshGbfs(); }
+  });
   const fromHash = () => decodeURIComponent(location.hash.slice(1));
   const preferred = state.stations.find((s) => s.name === "Fulton St & William St") || state.stations[0];
   selectStation(state.byId.has(fromHash()) ? fromHash() : preferred.id);

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
-  <link rel="stylesheet" href="/assets/styles.css?v=4">
+  <link rel="stylesheet" href="/assets/styles.css?v=5">
 </head>
 <body>
   <!-- Weather and status icons, drawn once and reused. -->
@@ -39,6 +39,7 @@
       <div class="map-legend" id="map-legend">
         <div class="legend-row"><span class="lg lg-full" aria-hidden="true"></span>Bikes available now (larger = more)</div>
         <div class="legend-row"><span class="lg lg-empty" aria-hidden="true"></span>No bikes</div>
+        <div class="legend-row" id="legend-missing" hidden><span class="lg lg-missing" aria-hidden="true"></span>Not in the live feed</div>
         <div class="legend-note" id="map-updated">Loading live counts…</div>
       </div>
     </section>
@@ -99,6 +100,6 @@
   </main>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
-  <script src="/assets/app.js?v=4"></script>
+  <script src="/assets/app.js?v=5"></script>
 </body>
 </html>
