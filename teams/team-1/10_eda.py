@@ -25,7 +25,7 @@
 
 # COMMAND ----------
 
-dbutils.widgets.dropdown("scope", "mvp", ["mvp", "full"], "Station scope")
+dbutils.widgets.dropdown("scope", "full", ["mvp", "full"], "Station scope")
 import os, sys, datetime as dt
 os.environ["CITIBIKE_SCOPE"] = dbutils.widgets.get("scope")
 sys.path.insert(0, os.getcwd())
