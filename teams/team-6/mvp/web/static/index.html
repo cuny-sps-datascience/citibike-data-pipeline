@@ -2,81 +2,104 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="See live Citi Bike availability and forecast hourly departures by station.">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Live Citi Bike availability and hourly departure forecasts for 31 Lower Manhattan stations.">
   <title>Station Demand · Citi Bike</title>
-  <link rel="stylesheet" href="/assets/styles.css">
-  <script defer src="/assets/app.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+  <link rel="stylesheet" href="/assets/styles.css?v=5">
 </head>
 <body>
-  <header class="topbar">
-    <div class="container masthead">
-      <span class="brand-mark" aria-hidden="true"></span>
-      <span>Citi Bike <strong>Station Demand</strong></span>
-      <span class="course">DATA 622 · Team 6</span>
-    </div>
+  <!-- Weather and status icons, drawn once and reused. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2" fill="currentColor" stroke="none"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.2A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.7Z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-drizzle" viewBox="0 0 24 24"><path d="M7 15.5h9.5a4 4 0 0 0 .4-8 5.5 5.5 0 0 0-10.6 1.3A3.4 3.4 0 0 0 7 15.5Z"/><path class="drop" d="M9.5 18.5v2M14 18.5v2"/></symbol>
+      <symbol id="i-rain" viewBox="0 0 24 24"><path d="M7 14.5h9.5a4 4 0 0 0 .4-8A5.5 5.5 0 0 0 6.3 7.8 3.4 3.4 0 0 0 7 14.5Z"/><path class="drop" d="M8 17.2l-1 3.3M12.2 17.2l-1 3.3M16.4 17.2l-1 3.3"/></symbol>
+      <symbol id="i-snow" viewBox="0 0 24 24"><path d="M7 14h9.5a4 4 0 0 0 .4-8A5.5 5.5 0 0 0 6.3 7.3 3.4 3.4 0 0 0 7 14Z"/><path class="drop" d="M8.5 17.5v.01M12 19.5v.01M15.5 17.5v.01M10.2 21v.01M13.8 21v.01" stroke-width="2.4"/></symbol>
+      <symbol id="i-wind" viewBox="0 0 24 24"><path d="M3 9h10.5a2.8 2.8 0 1 0-2.7-3.5M3 13.5h15a2.8 2.8 0 1 1-2.7 3.5M3 18h7"/></symbol>
+      <symbol id="i-bike" viewBox="0 0 24 24"><circle cx="6" cy="16" r="3.6"/><circle cx="18" cy="16" r="3.6"/><path d="M6 16l4-7.5h5.5L18 16M10 8.5l3.2 7.5M8.5 6.5H11"/></symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2.5 5 13.5h5.5L10 21.5l8.5-11.5H13Z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-dock" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M9 16.5V8h3.4a2.6 2.6 0 0 1 0 5.2H9"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="top">
+    <div class="brand"><span class="brand-dot" aria-hidden="true"></span><span>Citi Bike <strong>Station Demand</strong></span></div>
+    <div class="top-meta"><span>DATA 622 · Team 6</span><span id="clock" class="mono"></span></div>
   </header>
-  <main class="container">
-    <div class="intro">
-      <h1>Forecast station departures</h1>
-      <p>See current bike and dock availability, forecast the next hour, or compare weather scenarios.</p>
-    </div>
-    <div class="layout">
-      <form id="inputs" class="panel">
-        <fieldset id="selection" disabled>
-          <legend>Station and time</legend>
-          <label for="station">Station</label>
-          <select id="station" name="station" required></select>
-          <button id="live" class="secondary" type="button" disabled>Refresh live forecast</button>
-          <div class="fields time-fields">
-            <div>
-              <label for="date">Date</label>
-              <input type="date" id="date" name="date" required>
-            </div>
-            <div>
-              <label for="hour">Hour · New York</label>
-              <select id="hour" name="hour" required></select>
-            </div>
+
+  <main class="app">
+    <section class="map-wrap" aria-label="Map of the 31 stations">
+      <div id="map"></div>
+      <div class="map-legend" id="map-legend">
+        <div class="legend-row"><span class="lg lg-full" aria-hidden="true"></span>Bikes available now (larger = more)</div>
+        <div class="legend-row"><span class="lg lg-empty" aria-hidden="true"></span>No bikes</div>
+        <div class="legend-row" id="legend-missing" hidden><span class="lg lg-missing" aria-hidden="true"></span>Not in the live feed</div>
+        <div class="legend-note" id="map-updated">Loading live counts…</div>
+      </div>
+    </section>
+
+    <aside class="panel" aria-label="Station forecast">
+      <div class="block head">
+        <label class="eyebrow" for="station">Station</label>
+        <select id="station" disabled><option>Loading stations…</option></select>
+        <div class="chips" id="chips" aria-live="polite"></div>
+      </div>
+
+      <div class="block now" id="now" aria-live="polite">
+        <div class="eyebrow" id="now-label">Next hour</div>
+        <div class="now-row">
+          <div class="big"><span id="now-value" class="mono">–</span><span class="unit">expected departures</span></div>
+          <div class="now-side">
+            <div class="kv"><span>Typical for this hour</span><b id="now-typical" class="mono">–</b></div>
+            <div class="kv"><span>Based on</span><b id="now-basis">–</b></div>
           </div>
-        </fieldset>
-        <fieldset id="conditions" disabled>
-          <legend>Weather scenario</legend>
-          <p class="detail">Load weather for the selected hour or enter a scenario. Edit any value to compare the two.</p>
-          <button id="load-weather" class="secondary" type="button">Load Open-Meteo forecast</button>
-          <p id="weather-receipt" class="detail" hidden></p>
-          <div class="fields weather-fields">
-            <div><label for="forecast_temperature_f">Temperature · °F</label><input type="number" step="any" id="forecast_temperature_f" value="65" required></div>
-            <div><label for="forecast_wind_speed_mph">Wind · mph</label><input type="number" step="any" min="0" id="forecast_wind_speed_mph" value="7" required></div>
-            <div><label for="forecast_precipitation_in">Precipitation · in</label><input type="number" step="any" min="0" id="forecast_precipitation_in" value="0" required></div>
-            <div><label for="forecast_rain_in">Rain · in</label><input type="number" step="any" min="0" id="forecast_rain_in" value="0" required></div>
-            <div><label for="forecast_snowfall_in">Snowfall · in</label><input type="number" step="any" min="0" id="forecast_snowfall_in" value="0" required></div>
-          </div>
-        </fieldset>
-        <button id="estimate" type="submit" disabled>Compare departure estimates</button>
-        <p id="message" class="detail" role="status"></p>
-      </form>
-      <section class="panel results" aria-labelledby="results-title">
-        <h2 id="results-title">Expected departures</h2>
-        <p id="result-caption" class="detail">Choose a station and hour to see its estimated departures.</p>
-        <div id="inventory" aria-live="polite" hidden>
-          <strong id="inventory-counts"></strong>
-          <p id="inventory-time" class="detail"></p>
         </div>
-        <div id="output" aria-live="polite" hidden>
-          <div class="headline-value"><strong id="estimate-value"></strong><span>departures in this hour</span></div>
-          <p id="difference" class="detail"></p>
-          <ul id="comparison" aria-label="Departure estimates by model input"></ul>
-          <p id="typical" class="detail"></p>
+        <p class="msg" id="now-msg" hidden></p>
+      </div>
+
+      <div class="block sched" id="sched" aria-live="polite" hidden>
+        <div class="block-head"><h2>Latest scheduled run</h2><span class="hint" id="sched-flag"></span></div>
+        <div class="kv"><span id="sched-target">Saved hourly forecast</span><b id="sched-value" class="mono">–</b></div>
+        <p class="hint" id="sched-meta"></p>
+      </div>
+
+      <div class="block">
+        <div class="block-head"><h2>Next 8 hours</h2><span class="hint">Select an hour for details</span></div>
+        <div class="strip" id="strip" role="group" aria-label="Hourly outlook"></div>
+        <div class="strip-key"><span><i class="key-bar"></i>Forecast departures</span><span><i class="key-tick"></i>Typical</span></div>
+      </div>
+
+      <div class="block detail" id="detail" aria-live="polite">
+        <div class="block-head"><h2 id="detail-title">Hour details</h2></div>
+        <div class="wx" id="detail-wx"></div>
+        <div class="bars" id="detail-bars"></div>
+      </div>
+
+      <details class="block whatif" id="whatif" open>
+        <summary><h2>Try different weather</h2><span class="hint" id="whatif-hint">for the selected hour</span></summary>
+        <div class="sliders">
+          <div class="sl"><label for="s-temp">Temperature <output id="o-temp" class="mono"></output></label><input id="s-temp" type="range" min="0" max="100" step="1" value="60"></div>
+          <div class="sl"><label for="s-wind">Wind <output id="o-wind" class="mono"></output></label><input id="s-wind" type="range" min="0" max="40" step="1" value="8"></div>
+          <div class="sl"><label for="s-rain">Rain <output id="o-rain" class="mono"></output></label><input id="s-rain" type="range" min="0" max="0.5" step="0.01" value="0"></div>
+          <div class="sl"><label for="s-snow">Snowfall <output id="o-snow" class="mono"></output></label><input id="s-snow" type="range" min="0" max="2" step="0.05" value="0"></div>
         </div>
-        <small class="model-note">Estimates count recorded trip starts. Live station status checks operating availability. The fitted model uses calendar and forecast weather.</small>
-      </section>
-    </div>
+        <div class="whatif-foot"><button type="button" id="reset" class="ghost">Reset to forecast</button><span class="hint">Total precipitation is set to rain plus the water in the snow.</span></div>
+      </details>
+
+      <footer class="foot">
+        <p id="model-line">Model: LightGBM, calendar and forecast weather.</p>
+        <p>Weather: Open-Meteo (ECMWF). Live bikes and docks: Citi Bike GBFS. Estimates count trip starts in the selected hour.</p>
+      </footer>
+    </aside>
   </main>
-  <template id="comparison-row">
-    <li>
-      <div class="bar-label"><span></span><strong></strong></div>
-      <div class="track" aria-hidden="true"><div class="bar"></div></div>
-    </li>
-  </template>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+  <script src="/assets/app.js?v=5"></script>
 </body>
 </html>
