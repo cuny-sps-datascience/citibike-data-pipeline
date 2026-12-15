@@ -1,0 +1,6 @@
+# Created by the runs, not code
+logs/
+site/
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
