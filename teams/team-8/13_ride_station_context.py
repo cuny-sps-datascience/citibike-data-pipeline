@@ -30,7 +30,7 @@ from trips_io import normalize_station_id
 
 dbutils.widgets.text("schema", "workspace.team_8")
 dbutils.widgets.dropdown("run_mode", "dev", ["dev", "production"])
-dbutils.widgets.text("info_table", "workspace.default.silver_station_info")
+dbutils.widgets.text("info_table", "citibike_project.citibike.silver_station_info")
 dbutils.widgets.text("subway_url", "https://data.ny.gov/api/views/i9wp-a4ja/rows.csv?accessType=DOWNLOAD")
 dbutils.widgets.text("subway_fallback_csv", "/Volumes/workspace/team_8/ride_demand/subway_entrances.csv")
 SCHEMA = dbutils.widgets.get("schema")
