@@ -1,0 +1,17 @@
+# Team 3 job definition for the class workspace (serverless; see JOBS.md). The professor fills in git_url.
+resources:
+  jobs:
+    team3_training:
+      name: Team 3 - training
+      max_concurrent_runs: 1
+      performance_target: STANDARD
+      git_source:
+        git_url: <class repository URL>
+        git_provider: gitHub
+        git_branch: team-3
+      tasks:
+        - task_key: train
+          notebook_task:
+            notebook_path: teams/team-3/1_train_team3
+            source: GIT
+          max_retries: 0
