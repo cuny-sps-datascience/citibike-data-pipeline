@@ -26,7 +26,7 @@ The analysis behind the model is in `notebooks/`. This folder holds what runs in
 3_monitor_page.ipynb          hourly: builds the monitor and warnings pages from the logs and publishes them to S3
 4_edge_case_tests.ipynb       hourly, first: checks the feed logic on made up inputs
 5_production_evaluation.ipynb one time: scores the live model on the October and November trip files
-production_common.py          shared settings and helpers: paths, feeds, features, G status, weather, warnings forecast
+production_common.py          shared settings and helpers: paths, feeds, features, G status and alerts, weather, warnings forecast, bikes taken
 run_hourly.py                 local runner: tests, scorer and page in one command
 models/gbm_live_v1.txt        the LightGBM model in its own text format
 models/gbm_live_v1.json       feature list, category lists, station list and model metadata
@@ -66,6 +66,30 @@ If the tests fail, nothing is scored or published. The notebooks install `lightg
 | | green | open docks |
 
 Gray means the station is not operating. Under the maps, one list per warning names the stations, with a request for each: bikes to send and by when, or bikes to take away and the nearest station with open docks. The lists open and close by clicking their titles. On both pages, clicking an item in a map's key shows only those stations, a click anywhere on the map shows all of them again, and clicking a station (or a line in a list) shows its week in the chart. The forecast rules are in `production_common.py` and tested in `4_edge_case_tests`.
+
+### The G on the pages
+
+**Banner.** Green when the G runs normally in Greenpoint, amber for service changes there, red for a suspension, gray when the MTA feed did not answer. An alert that lists Greenpoint stops decides by its stops. An alert that names the G with no stops is read from its text (`alert_place`): a Greenpoint station named means Greenpoint; a station south of Bedford-Nostrand Avs, or another line such as the F named next to the G, means the south end, where riders keep the F, so it does not change the banner. "Court Sq-bound" is a direction, not a place.
+
+**G service news.** A box on the warnings and news page (`warnings.html`, "Warnings and News" in the link bar), under the warning lists. It opens and closes with a click on its title, like the warnings block above it, and has three parts that open and close the same way ("Now" opens by itself when there is an alert):
+
+| Part | Source | Notes |
+|---|---|---|
+| Now | MTA alerts feed, read when the page is built | every G alert running at that moment |
+| Coming up | the same feed, the next 2 weeks (a rolling window, so the page keeps working with no date to update) | planned work, with the nights or days and times on one line |
+| Past | `logs/g_status.csv` | runs of hours with a suspension or changes in Greenpoint since the monitor started; times rounded to the hour |
+
+The feed drops an alert once it ends, which is why the past comes from our own log. Each alert says whether it is on the Greenpoint segment (the study) or the south end shared with the F, shows the lines as colored badges, and opens the full MTA text under Details. If the feed does not answer, the box says so and the page is still built.
+
+**History chart.** Besides the expected trips of the two groups:
+
+| Mark | Meaning |
+|---|---|
+| Red band | hours logged with the G suspended in Greenpoint (in the legend) |
+| Blue dots along the top | hours with rain, from the precipitation the model used; bigger dots mean more rain, hover for the mm |
+| Dotted lines, off until clicked in the legend | bikes taken at each group, seen in the hourly snapshots |
+
+Bikes taken counts a station only when, from one hour to the next, its bikes go down and its open docks go up by the same number. That leaves out stations that drop out of the feed and bikes pulled for repair, when bikes and docks fall together. A bike taken and another returned in the same hour cancel, so the count is a floor, well below the real trips: read it for when riding rises or falls. Station charts show the red bands and rain dots too, except at shared F/G stations, where riders keep the F.
 
 ## Where things live
 
@@ -125,7 +149,8 @@ Trained on normal service hours from January to September 2026, with closure hou
 * Weather hour missing: the nearest hour within 3 hours is used and recorded in the log (`weather_note`).
 * GBFS feeds down: the run fails, because there is nothing to show without stations.
 * The page shows a yellow warning in the reader's browser when its last update is more than 2 hours old.
-* `4_edge_case_tests` runs 54 cases (16 G status, 5 weather, 33 warnings forecast) before every run.
+* MTA feed down when the page is built: the news box says so and the page is still published.
+* `4_edge_case_tests` runs 87 cases before every run: 16 G status, 33 G alerts on the page (where an alert is, the alert schedule, alert text, past interruptions, bikes taken), 5 weather, 33 warnings forecast.
 
 ## Running and testing locally
 
@@ -154,6 +179,7 @@ To retrain the model, run `1_train_live_model.ipynb` on the PC and copy `models/
 | When | What happened | Fix |
 |---|---|---|
 | Dec 8, 05:05 to 08:05 | `score_live` failed with `KeyError: 'alert type'` when the MTA feed had no G alerts at all; the empty alerts table lost its column types | fixed column types; G status logic moved to `production_common.g_status` with edge case tests; hours 05:00 to 07:00 are missing from the log |
+| Dec 8, 11, 12 and 16 | the banner showed "G service changes in Greenpoint" for F/G incidents in south Brooklyn (Bay Pkwy, Smith-9 Sts to Church Av, 15 St-Prospect Park, Carroll St): the alerts named the G with no stops, and every such alert counted as Greenpoint | `alert_place` reads the alert text; the page also corrects the hours already logged, so the past list and the chart hover read right |
 
 ## The notebooks folder
 
