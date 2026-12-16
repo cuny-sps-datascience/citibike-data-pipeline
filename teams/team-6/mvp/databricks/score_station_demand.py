@@ -34,9 +34,10 @@ dbutils.widgets.text("registered_model", MODEL_NAME, "Unity Catalog registered m
 dbutils.widgets.dropdown("model_alias", "champion", ["champion", "challenger"], "Registry alias")
 dbutils.widgets.text("model_version", "", "Optional exact registry version")
 dbutils.widgets.text("artifact_root", release.get(
-    "artifact_root", "/Volumes/workspace/citibike_3h/exports/team6_next_hour",
+    "artifact_root", "/Volumes/citibike_project/team_6/exports/team6_next_hour",
 ), "Output root")
-dbutils.widgets.text("predictions_table", "", "Optional forecasts Delta table (catalog.schema.table)")
+dbutils.widgets.text("predictions_table", release.get("predictions_table", ""),
+                     "Optional forecasts Delta table (catalog.schema.table)")
 dbutils.widgets.text("station_id", "", "Trip station ID (blank scores all stations)")
 dbutils.widgets.dropdown("mode", "both", ["both", "calendar", "weather"], "Model inputs")
 dbutils.widgets.text("weather_snapshot", "", "Optional staged forecast Parquet")

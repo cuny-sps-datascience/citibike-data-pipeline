@@ -1,11 +1,11 @@
-"""Render the bounded December 4–11 Team 6 data and modeling workflow."""
+"""Render the manual Team 6 verified monthly data and modeling refresh."""
 
 import argparse
 import json
 from pathlib import Path
 
 
-def build_job(release, workspace_directory, enabled=False):
+def build_job(release, workspace_directory):
     if not workspace_directory.startswith("/"):
         raise ValueError("Use the absolute Databricks folder containing both notebooks.")
     baseline = Path(release["station_geometry_path"]).parent
@@ -17,11 +17,9 @@ def build_job(release, workspace_directory, enabled=False):
         return {"notebook_path": f"{workspace_directory}/{name}", "source": "WORKSPACE", "base_parameters": parameters}
 
     return {
-        "name": "DATA622 Team 6 week-long data and model refresh",
+        "name": "DATA622 Team 6 verified monthly training refresh",
         "max_concurrent_runs": 1,
         "queue": {"enabled": False},
-        "schedule": {"quartz_cron_expression": "0 40 16 5-11 12 ? 2026", "timezone_id": "UTC",
-                     "pause_status": "UNPAUSED" if enabled else "PAUSED"},
         "environments": [
             {"environment_key": "release_check", "spec": {"environment_version": "4",
                                                            "dependencies": ["awscrt>=0.23,<1"]}},
@@ -32,6 +30,8 @@ def build_job(release, workspace_directory, enabled=False):
              "min_retry_interval_millis": 120000, "disable_auto_optimization": True, "timeout_seconds": 1200,
              "notebook_task": notebook("check_weekly_release", {
                  "prepared_panel_dir": str(baseline), "input_root": str(input_root), "artifact_root": str(output_root),
+                 "station_status_table": release["station_status_table"],
+                 "station_info_table": release["station_info_table"],
              })},
             {"task_key": "new_verified_panel", "depends_on": [{"task_key": "check_sources"}],
              "condition_task": {"op": "EQUAL_TO", "left": "{{tasks.check_sources.values.training_ready}}",
@@ -53,7 +53,6 @@ def build_job(release, workspace_directory, enabled=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--notebooks", required=True)
-    parser.add_argument("--enable-schedule", action="store_true")
     args = parser.parse_args()
     release = json.loads(Path(__file__).with_name("release.json").read_text())
-    print(json.dumps(build_job(release, args.notebooks, args.enable_schedule), indent=2))
+    print(json.dumps(build_job(release, args.notebooks), indent=2))

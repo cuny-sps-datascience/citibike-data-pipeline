@@ -9,7 +9,7 @@ from pyspark.sql import Window, functions as F, types as T
 from mvp_data import WEATHER_FEATURES, ZONE
 from next_hour import NEXT_HOUR
 
-PANEL_ROOT = "/Volumes/workspace/citibike_3h/inputs/historical_station_panels/20261027T015443Z-80ae1edf"
+PANEL_ROOT = "/Volumes/citibike_project/team_6/inputs/historical_station_panels/20261027T015443Z-80ae1edf"
 PANEL_KEYS = ["station_id", "origin_utc", "target_hour_utc"]
 STATION_HOUR = ["station_id", "target_hour_utc"]
 WEATHER_KEY = ["weather_request_class", "dataset_build_id"]

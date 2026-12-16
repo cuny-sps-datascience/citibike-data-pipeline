@@ -1,0 +1,59 @@
+resources:
+  jobs:
+    team6_verified_monthly_training:
+      name: DATA622 Team 6 verified monthly training refresh
+      description: Check the next published trip release, prepare a verified October panel, then train and evaluate the candidate.
+      max_concurrent_runs: 1
+      queue:
+        enabled: false
+      environments:
+        - environment_key: release_check
+          spec:
+            environment_version: "4"
+            dependencies:
+              - awscrt>=0.23,<1
+        - environment_key: training
+          spec:
+            environment_version: "4"
+      tasks:
+        - task_key: check_sources
+          environment_key: release_check
+          max_retries: 1
+          min_retry_interval_millis: 120000
+          disable_auto_optimization: true
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: /Users/randy.howk60@login.cuny.edu/DATA622_Team6_NextHour/weekly-refresh-20261204/mvp/databricks/check_weekly_release
+            source: WORKSPACE
+            base_parameters:
+              prepared_panel_dir: /Volumes/citibike_project/team_6/inputs/team6_next_hour/expansion-april-october-20261203
+              input_root: /Volumes/citibike_project/team_6/inputs/team6_next_hour/weekly-refresh-20261204
+              artifact_root: /Volumes/citibike_project/team_6/exports/team6_next_hour/weekly-refresh-20261204
+              station_status_table: citibike_project.citibike.silver_station_status
+              station_info_table: citibike_project.citibike.silver_station_info
+        - task_key: new_verified_panel
+          depends_on:
+            - task_key: check_sources
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.check_sources.values.training_ready}}"
+            right: "true"
+        - task_key: train_and_test_october
+          depends_on:
+            - task_key: new_verified_panel
+              outcome: "true"
+          environment_key: training
+          max_retries: 0
+          disable_auto_optimization: true
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: /Users/randy.howk60@login.cuny.edu/DATA622_Team6_NextHour/weekly-refresh-20261204/mvp/databricks/train_release_aware
+            source: WORKSPACE
+            base_parameters:
+              prepared_panel_dir: "{{tasks.check_sources.values.prepared_panel_dir}}"
+              artifact_root: "{{tasks.check_sources.values.candidate_artifact_root}}"
+              fit_cutoff_utc: "{{tasks.check_sources.values.fit_cutoff_utc}}"
+              evaluation_start: 2026-10-01
+              evaluation_end: 2026-10-31
+              min_train_days: "21"
+              run_mode: dev

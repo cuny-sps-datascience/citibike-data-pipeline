@@ -15,20 +15,54 @@ sys.path.insert(0, str(MVP_ROOT / "scripts"))
 from refresh_october_panel import FOLLOWING_MONTH, prepare_october_panel
 from stage_expansion_release import stage_archive
 
-dbutils.widgets.text("prepared_panel_dir", "", "Frozen 31-station April–October panel")
-dbutils.widgets.text("input_root", "", "Weekly Unity Catalog inputs volume")
-dbutils.widgets.text("artifact_root", "", "Weekly Unity Catalog exports volume")
+release = json.loads(Path("release.json").read_text())
+weekly_input_root = "/Volumes/citibike_project/team_6/inputs/team6_next_hour/weekly-refresh-20261204"
+weekly_artifact_root = "/Volumes/citibike_project/team_6/exports/team6_next_hour/weekly-refresh-20261204"
+dbutils.widgets.text("prepared_panel_dir", str(Path(release["station_geometry_path"]).parent),
+                     "Frozen 31-station April–October panel")
+dbutils.widgets.text("input_root", weekly_input_root, "Weekly Unity Catalog inputs volume")
+dbutils.widgets.text("artifact_root", weekly_artifact_root, "Weekly Unity Catalog exports volume")
+dbutils.widgets.text("station_status_table", release["station_status_table"], "Current silver station status table")
+dbutils.widgets.text("station_info_table", release["station_info_table"], "Current silver station information table")
 
 base, inputs, artifacts = (Path(dbutils.widgets.get(name)) for name in (
     "prepared_panel_dir", "input_root", "artifact_root",
 ))
 if any(not str(path).startswith("/Volumes/") for path in (base, inputs, artifacts)):
     raise ValueError("Set all three paths to Unity Catalog volumes.")
-release = json.loads(Path("release.json").read_text())
 namespace = release["predictions_table"].rsplit(".", 1)[0]
 seed = inputs / "october-seed"
 if not (seed / "seed.json").is_file() or not (base / "manifest.json").is_file():
     raise ValueError("The frozen panel and audited October seed must both be staged.")
+
+# Read the live silver sources and report their freshest station coverage with each refresh.
+from pyspark.sql import Window, functions as F
+
+status_table = dbutils.widgets.get("station_status_table").strip()
+info_table = dbutils.widgets.get("station_info_table").strip()
+status = spark.read.table(status_table).filter(
+    F.col("fetched_at") >= F.current_timestamp() - F.expr("INTERVAL 1 DAY")
+)
+info = spark.read.table(info_table).filter(
+    F.col("fetched_at") >= F.current_timestamp() - F.expr("INTERVAL 90 DAYS")
+)
+status_order = Window.partitionBy("station_id").orderBy(
+    F.col("fetched_at").desc_nulls_last(), F.col("_silver_processed_at").desc_nulls_last()
+)
+info_order = Window.partitionBy("station_id").orderBy(
+    F.col("fetched_at").desc_nulls_last(), F.col("_silver_processed_at").desc_nulls_last()
+)
+latest_status = (status.withColumn("_row", F.row_number().over(status_order)).filter("_row = 1")
+                 .select("station_id", F.col("fetched_at").alias("status_fetched_at"), "station_reported_at"))
+latest_info = (info.withColumn("_row", F.row_number().over(info_order)).filter("_row = 1")
+               .select("station_id", F.col("fetched_at").alias("info_fetched_at")))
+live_station_summary = latest_status.join(latest_info, "station_id", "inner").agg(
+    F.count("*").alias("stations_with_status_and_info"),
+    F.sum((F.col("status_fetched_at") >= F.current_timestamp() - F.expr("INTERVAL 15 MINUTES")).cast("int"))
+        .alias("status_updated_within_15m"),
+    F.max("status_fetched_at").alias("latest_status_fetch_utc"),
+    F.max("station_reported_at").alias("latest_station_reported_utc"),
+).first().asDict()
 
 # COMMAND ----------
 
@@ -49,8 +83,10 @@ accuracy = spark.sql(f"""
     FROM {namespace}.team6_station_forecast_outcomes WHERE trigger_type = 'periodic'
 """).first().asDict()
 
-archive = stage_archive(inputs, FOLLOWING_MONTH)
+archive = stage_archive(inputs, FOLLOWING_MONTH, scratch_root="/tmp")
 state = {"archive": archive, "checked_at_utc": now.isoformat(),
+         "live_station_sources": {"status_table": status_table, "info_table": info_table,
+                                  **live_station_summary},
          "ops_last_24h": coverage, "live_accuracy": accuracy, "candidate_status": "waiting_for_archive"}
 training_ready = False
 if archive["status"] == "staged":

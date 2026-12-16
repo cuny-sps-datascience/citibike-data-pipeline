@@ -33,8 +33,8 @@ def test_forecast_key_keeps_exact_model_versions_and_rejects_conflicting_rows():
 
 
 def test_table_identifier_requires_a_qualified_identifier():
-    assert table_identifier("workspace.citibike_3h.team6_forecasts") == (
-        "`workspace`.`citibike_3h`.`team6_forecasts`"
+    assert table_identifier("citibike_project.team_6.team6_forecasts") == (
+        "`citibike_project`.`team_6`.`team6_forecasts`"
     )
     with pytest.raises(ValueError, match="catalog.schema.table"):
-        table_identifier("citibike_3h.team6_forecasts")
+        table_identifier("team_6.team6_forecasts")
