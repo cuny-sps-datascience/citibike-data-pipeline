@@ -19,9 +19,11 @@ Two logistic regression models were developed and evaluated using Databricks:
 - Baseline model using station-level predictors.
 - Enhanced model using station-level predictors and weather variables.
 
-Both models were registered using MLflow.
+Both models were originally registered using MLflow in Free Edition. The classroom training notebook uses only the station-based model.
 
 ## Model Performance
+
+The following results are from the original Free Edition offline evaluation, not the classroom deployment.
 
 | Metric | Baseline | Weather-Enhanced |
 |---|---:|---:|
@@ -43,18 +45,35 @@ The baseline model was selected as the champion model because it achieved better
 | 02-team7-historical-weather | Historical weather collection |
 | 03-team7-model-training | Model training, evaluation, and MLflow registration |
 | 04-team7-live-predictions | Live stockout prediction and storage |
+| 05-team7-publish-page | Generate and upload the current predictions page |
+
+Notebooks 01 and 02 are retained for the original weather experiment and are not part of the classroom scoring job.
 
 ## Production Deployment
 
-The project uses Databricks Free Edition and the course-provided data processing notebooks.
+The pipeline has been updated for the classroom Databricks workspace. Live scoring reads the shared station tables:
 
-The Team7_Live_Stockout_Pipeline workflow is scheduled to run every five minutes. It collects live station data, generates stockout probabilities using the registered champion model, and stores predictions in a Delta table.
+- `citibike_project.citibike.silver_station_status`
+- `citibike_project.citibike.silver_station_info`
 
-Production output table:
+Training uses the shared `gold_station_predictors` and `gold_station_targets` tables in `citibike_project.citibike`. The output schema is configurable through the `schema` notebook parameter, with `citibike_project.team_7` as the default.
 
-`workspace.default.team7_live_predictions`
+| Output | Location |
+|---|---|
+| Training data | `citibike_project.team_7.team7_training_data` |
+| Predictions | `citibike_project.team_7.team7_live_predictions` |
+| Registered model | `citibike_project.team_7.team7_bike_stockout_baseline` |
+| Model alias | `champion` |
 
-During initial production testing, the pipeline generated 11,588 predictions across five distinct station observation cycles.
+The `Team7_Live_Stockout_Pipeline` job is configured to run every 30 minutes using Serverless job compute. Notebook 04 runs first in production mode, followed by Notebook 05 if scoring succeeds. Model training is separate from the scheduled job.
+
+Notebook 05 generates an HTML page of the latest station predictions and is configured to upload it to:
+
+`s3://cuny-sps-citibike-archive/contributions/team-7/public/index.html`
+
+The schedule is currently paused. Classroom model registration, scoring and S3 publishing have not yet been validated. Interactive Python compute was unavailable during setup; job compute execution and bucket access remain untested.
+
+During the earlier Free Edition production test, the pipeline generated 11,588 predictions across five distinct station observation cycles. These counts do not represent classroom deployment results.
 
 ## Limitations
 
@@ -62,15 +81,16 @@ During initial production testing, the pipeline generated 11,588 predictions acr
 - Both models demonstrated low recall despite high overall accuracy.
 - Historical weather coverage is incomplete.
 - Recent station history was unavailable during the initial live prediction verification.
-- Automated weekly retraining and weather refresh have not been fully validated.
+- Automated weekly retraining has not been fully validated.
+- Classroom execution and publishing remain unverified.
 
 ## Future Improvements
 
-- Complete historical weather coverage.
+- Validate classroom training, scoring and HTML publishing before activating the schedule.
 - Improve classification thresholds to increase recall.
 - Validate recent station history availability.
 - Implement and validate automated weekly model retraining.
 
 ## Conclusion
 
-This project demonstrates an operational machine learning pipeline using actual historical and live Citi Bike data, Databricks, MLflow, and scheduled prediction jobs. The station-only logistic regression model was selected for production because it performed slightly better than the weather-enhanced model.
+The station-only logistic regression model was selected for production because it performed slightly better than the weather-enhanced model. The original pipeline was tested in Free Edition, and the classroom version has been configured for 30-minute scoring and HTML publishing. Classroom execution remains to be validated.
