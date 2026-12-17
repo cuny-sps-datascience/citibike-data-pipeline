@@ -1,0 +1,272 @@
+---
+title: "Citi Bike Demand Around the G Train in Greenpoint"
+subtitle: "A live counterfactual monitor in production — DATA 622 capstone final report"
+author: "Team 2"
+date: 2026-12-16
+date-format: "MMMM D, YYYY"
+abstract: |
+  When the G subway shuts down between Court Sq and Bedford-Nostrand Avs, some riders turn to Citi Bike. To see that shift as it happens, we need an estimate of how many trips each nearby station would see if the G were running. We built a production system on Databricks that makes this estimate every hour for 153 Citi Bike stations, logs it next to live bike and dock counts and the MTA's G status, and publishes a monitor page and a warnings page. The model is a Poisson LightGBM refit without the four-week trip baseline, which cannot be built in real time. Dropping that input did not cost accuracy: test RMSE was 2.626, against 2.668 for the model that used it and 2.863 for the baseline alone. Scored on October and November 2026, months it never saw, the model reached an RMSE of 2.534 over 195,553 normal-service station hours and 2.078 in the November 16–30 production window. It underpredicted throughout, by 12.4% across the two months and by 5.1% in the production window. On the eight Greenpoint closure nights in those months, trips at stations near the G rose 14.1% relative to comparison stations and came out ahead on 7 of 8 nights (one-sided sign test p = 0.035). In the class workspace the hourly job ran 144 times without a failure and recorded two overnight suspensions of the Greenpoint segment in December.
+format:
+  pdf:
+    pdf-engine: xelatex
+    documentclass: article
+    papersize: letter
+    geometry: [margin=1in]
+    fontsize: 11pt
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    colorlinks: true
+    fig-pos: "H"
+    tbl-cap-location: top
+    include-in-header:
+      text: |
+        \usepackage{float}
+        \usepackage{booktabs}
+  html:
+    toc: true
+    number-sections: true
+    embed-resources: true
+fig-cap-location: bottom
+---
+
+# Introduction and problem statement
+
+The G is the only subway line that connects Brooklyn and Queens without passing through Manhattan. Through Greenpoint and Williamsburg it is the only train for most residents, so when the MTA suspends the segment between Court Sq and Bedford-Nostrand Avs, usually overnight for track work, riders need another way to travel. Citi Bike is one option, and stations close to the closed stops are where any shift should appear.
+
+The earlier stages of our project measured that shift after the fact from monthly trip files. This capstone asks a different question: can the same idea run live? Each hour, an operator should be able to see how many trips each station would normally get at that hour, how many bikes and open docks it has right now, and whether the G is running. Answering that takes three things:
+
+1. a counterfactual model that estimates normal-service demand using only inputs available at the moment of scoring;
+2. an hourly pipeline that pulls live feeds, scores the model, keeps a log, and publishes the results somewhere people can see them; and
+3. evidence that the model still holds on months it has not seen, and that it does not favor one station group over another, since the project's G effect is measured as the difference between groups.
+
+The study uses four groups of stations (@tbl-groups). The model covers the first three groups, 153 stations in all. The fourth group shares its subway stops with the F or the A/C, so riders there have alternatives when the G stops and a change in bike use cannot be tied to the G. Those stations are shown on the monitor for availability only and have no estimate.
+
+| Group | Stations | Definition | Role |
+|--------------|------:|----------------------------------------------|----------------------|
+| Near the G | 46 | Within a quarter mile of a G stop on the Greenpoint segment (Court Sq to Bedford-Nostrand Avs) | Exposed group |
+| Comparison stations | 48 | Along the G, up to 0.9 miles from a stop, not next to the segment | Reference group |
+| Far control stations | 59 | 3 to 9 miles away | Context only; dropped from the analysis after a failed placebo check |
+| Shared F/G stations | 51 | Within a quarter mile of the G stops shared with the F or A/C (Hoyt-Schermerhorn Sts to Church Av) | Availability only, no estimate |
+
+: Station groups used by the model and the monitor. {#tbl-groups}
+
+# Pipeline architecture and data flow
+
+## Components
+
+The production system is five notebooks and two Python modules in `teams/team-2`:
+
+- `production_common.py` holds everything the notebooks share: paths, feed addresses, the feature list, the feature builder, the G-status parser, the weather lookup, and the warnings-page forecast. Putting the feed-handling logic here lets the tests check it without network access.
+- `1_train_live_model.ipynb` trains the model once and saves it in two files: `gbm_live_v1.txt`, the trees in LightGBM's own text format, and `gbm_live_v1.json`, which holds the feature list, category lists, station list, and metadata.
+- `4_edge_case_tests.ipynb`, `2_score_live.ipynb`, and `3_monitor_page.ipynb` run every hour, in that order.
+- `5_production_evaluation.ipynb` runs once, offline, after Citi Bike publishes a month of trip files.
+- `run_hourly.py` runs the same three hourly notebooks on a PC under Windows Task Scheduler. We used it for development and as a fallback.
+
+## Hourly data flow
+
+@tbl-feeds lists the external sources. All are public and need no key. A run proceeds as follows:
+
+1. **Edge case tests.** The run starts by testing the feed logic on made-up inputs. If any case fails, the notebook raises an error, Databricks marks the run as failed and emails the owner, and nothing is scored or published.
+2. **Scoring.** The scorer loads the model, fetches the two GBFS feeds, and matches each model station to the live feed. It matches by `station_id` first and falls back to `short_name` when an ID has changed. A capacity of zero means a station is out of service, so in that case the scorer uses the training capacity instead. Next it reads the forecast for the study's single Open-Meteo grid cell, builds calendar and weather features for the current New York hour, predicts expected departures, and reads the MTA alerts feed to classify the G as `normal`, `changes`, `suspended`, or `unknown`.
+3. **Logging.** The scorer appends one row per station to `predictions.parquet` and one row per run to `g_status.csv`. If an hour is scored twice, the later run replaces it in the prediction log.
+4. **Publishing.** The page notebook rebuilds `index.html` and `warnings.html` from the logs and uploads both to the course S3 bucket under `contributions/team-2/`. The AWS key comes from a Databricks secret scope and is never written to a file.
+
+| Source | Feed | Used for |
+|--------------------|------------------------------------------|--------------------------------------|
+| Citi Bike GBFS | `station_information.json` | Station ID, name, location, capacity |
+| Citi Bike GBFS | `station_status.json` | Bikes and open docks, installed and renting flags |
+| Open-Meteo | Forecast API (past 7 days, next 2 days) | Hourly temperature and precipitation |
+| MTA | GTFS-realtime subway alerts (JSON) | G status for the Greenpoint segment |
+| US federal calendar | `pandas` holiday calendar | Holiday flag |
+
+: Live data sources read by each hourly run. {#tbl-feeds}
+
+## Where the record lives
+
+The class workspace deletes the notebook folder after every run. For that reason the code writes its logs and pages to the Unity Catalog volume `/Volumes/citibike_project/team_2/monitor` whenever that volume exists, and next to the notebooks otherwise. The live log and job history in @sec-monitor were pulled read-only from that volume and from the job history (`report/pull_databricks.py`). The workspace has no team-2 Unity Catalog tables; the volume holds the whole live record.
+
+## Failure handling
+
+Each feed is fetched with up to three attempts. If the MTA feed is down, the G status becomes `unknown`, the page shows a gray banner, and the run continues. If the exact weather hour is missing, the nearest hour within three hours is used and noted in the log. With no hour that close, the run stops rather than guess the weather. If the GBFS feeds are down, the run fails, because there is nothing to show without stations. Because the page is a static file, it cannot tell whether the job is still running. A small script on the page compares its last-update time with the reader's clock and shows a yellow warning when the page is more than two hours old.
+
+# Model training and live scoring
+
+## Why the model had to change
+
+The stage 4 model from our analysis included `log_baseline`, the station's average departures at the same hour over the previous four weeks. That feature comes from monthly trip files, which arrive weeks late, so it cannot be built for the current hour. The live model drops it and keeps every other input. All of the remaining inputs can be computed at scoring time: station, hour of day, day of week, weekend and holiday flags, temperature, precipitation (amount and any), capacity, latitude, and longitude.
+
+## Data and training
+
+Both models were trained on `analysis_station_hour_panel_extended`, the station-by-hour panel built in our gold layer, covering the 153 model stations. Hours before a station opened or after it closed were removed, and hours inside a confirmed G closure were kept out of training so that the model learns normal service only. @tbl-splits shows the splits.
+
+| Split | Dates | Normal station hours | Mean departures |
+|------------------------------|------------------------------|-----------:|-----------:|
+| Train | 2026-01-01 to 2026-06-30 | 549,844 | 2.02 |
+| Validation (early stopping) | 2026-07-01 to 2026-07-31 | 99,697 | 2.94 |
+| Test | 2026-08-01 to 2026-09-30 | 182,338 | 3.25 |
+
+: Training, validation, and test splits (normal service hours). {#tbl-splits}
+
+Both models used the stage 4 settings: a Poisson objective, learning rate 0.05, 63 leaves, at least 50 rows per leaf, and 80% row and column subsampling, with early stopping after 100 rounds without improvement on July. The stage 4 model stopped at 86 trees and the live model at 153. Because mean demand rises from 2.02 departures per station hour in training to 3.25 in the test months, the test set also checks how well the model carries into the busier season.
+
+## Test accuracy
+
+@tbl-test scores three predictors on the 180,993 August–September station hours that have a four-week baseline, so all three see the same rows. The last row scores the live model on all 182,338 test hours, since in production it never needs the baseline.
+
+| Predictor | Rows | MAE | RMSE | Mean actual | Mean predicted |
+|------------------------------|--------:|------:|------:|-------:|-------:|
+| Four-week baseline | 180,993 | 1.622 | 2.863 | 3.255 | 3.198 |
+| LightGBM, stage 4 | 180,993 | 1.610 | 2.668 | 3.255 | 3.249 |
+| LightGBM, live | 180,993 | 1.537 | 2.626 | 3.255 | 3.078 |
+| LightGBM, live (all hours) | 182,338 | 1.540 | 2.632 | 3.249 | 3.067 |
+
+: Test accuracy, August–September 2026. {#tbl-test}
+
+Dropping the baseline did not hurt. Test RMSE fell from 2.668 to 2.626 (−1.6%), and the live model beats the baseline alone by 8.3%. The cost appears in bias: the live model predicts 3.08 departures per station hour against 3.25 actual, 5.4% low. @fig-profile shows where that gap comes from. The predicted daily profile matches the actual one closely (correlation 0.996 on weekdays and 0.983 on weekends), but it runs 10.4% low across the four busiest weekday hours (8:00, 17:00, 18:00, 19:00) and 10.9% low across the four busiest weekend hours (13:00, 14:00, 15:00, 17:00). Quiet hours are predicted well. For a monitor that compares live demand with the model, this means busy hours will tend to look above normal even when the G is running.
+
+![Mean departures per station hour by hour of day in the test months (August–September 2026), normal service hours at the 153 model stations. Gray is the actual count from trip files; blue is the live model. Extracted from `1_train_live_model.ipynb`.](figures/nb1_hourly_profile_cell15.png){#fig-profile width=100%}
+
+## The saved model
+
+For production, the live model was refit on all 831,879 normal station hours from January 1 to September 30, with the tree count fixed at 153. Saving it in LightGBM's text format rather than as a pickle let the same file load on the PC (Python 3.14) and on Databricks (Python 3.12). As a check, the notebook reloaded the saved files and scored five sampled test hours; the reloaded predictions matched the in-memory model exactly.
+
+## Live scoring
+
+In production, the scorer builds the same eleven features with the same `model_frame` function used in training, and it reuses the category lists saved with the model. LightGBM encodes categories by position, so a station list in a different order would silently give the wrong station effects. In the run saved in `2_score_live.ipynb` (hour starting 00:00 on December 8), 152 of the 153 model stations were in the live feed and 145 were installed and renting. The one missing station was still scored using its training capacity and location. That run also logged 51 shared F/G stations within 0.25 miles of the nine shared stops, 48 of them operating.
+
+# Monitoring and edge case testing {#sec-monitor}
+
+## The monitor and warnings pages
+
+The monitor page (`index.html`) shows two maps side by side. The left map colors each station by its expected trips this hour, from pale yellow to dark red. The scale tops out at the 95th percentile so that one busy station does not wash out the rest. The right map colors each station by bikes on hand per expected trip: below 1 the station may run out, 1 to 3 is tight, and above 3 is comfortable. Symbols mark stations with no bikes, no open docks, or no service. A banner shows the G status in green, amber, red, or gray, and a chart underneath shows the last seven days of expected trips.
+
+The warnings page (`warnings.html`) is a mock alert tool for Citi Bike operations. For each station it forecasts bikes and open docks one and two hours ahead by averaging two signals: the rate of change over the last two logged hours, and the median change at the same clock hour on earlier days. The second signal compares weekdays only with weekdays and weekends only with weekends once at least three days of each type exist. The forecast is clipped to the range from zero to capacity. Stations predicted to run out of bikes within one or two hours, or to fill up, are listed with a suggested action.
+
+## What the live log recorded
+
+@tbl-live summarizes the log pulled from the class volume. It covers December 8, 01:00 to December 16, 22:00 (New York time). That is 211 of 214 possible hours. The three missing hours, 05:00 to 07:00 on December 8, are the incident described in @sec-tests.
+
+| Measure | Value |
+|------------------------------------------------------------------|--------------:|
+| Hours logged / hours in span | 211 / 214 |
+| Prediction rows | 43,044 |
+| Stations logged (153 model + 51 shared F/G) | 204 |
+| G status: normal / service changes / suspended / unknown (hours) | 186 / 11 / 14 / 0 |
+| Rows scored with the exact weather hour | 42,228 |
+| Rows that needed the nearest-hour fallback | 0 |
+| Mean operating stations per hour | 193.5 |
+| Stations with no bikes per hour, mean (max) | 10.0 (31) |
+| Stations with no open docks per hour, mean (max) | 20.1 (37) |
+
+: Live log summary, December 8–16, 2026. {#tbl-live}
+
+The weather fallback never fired. The 816 rows without a weather note are the first four logged hours, before the log recorded one. The MTA feed answered every run, so the status was never `unknown`. In another 24 hours the G had alerts only on its southern stops, and the parser kept the status at `normal` ("Running normally in Greenpoint; changes elsewhere on the G"). Each of the 11 `changes` hours had one alert counted as touching Greenpoint. Some were genuinely local, such as a switch problem near Court Sq on December 15. Others were delays toward Church Av that named no stops and were treated as line-wide, which is the parser's deliberately cautious rule. The 14 `suspended` hours are two overnight closures of the Greenpoint segment, both reported by the MTA as "No [G] between Bedford-Nostrand Avs and Court Sq": December 14 at 22:00 to December 15 at 04:00, and the same hours the following night.
+
+![Sum of expected departures per hour at the near-the-G (blue) and comparison (orange) stations in the live log, December 8–16, 2026. Gray bands mark the hours the MTA feed reported the G suspended between Court Sq and Bedford-Nostrand Avs. The gap on December 8 is the three hours lost to the scoring failure. Expected departures are the normal-service counterfactual, so they do not respond to the suspension; the effect can only be measured once December's actual trips are published.](figures/fig_live_expected.png){#fig-live width=100%}
+
+![Operating stations with no bikes (blue) and with no open docks (orange) each logged hour, December 8–16, 2026, across all 204 logged stations.](figures/fig_live_stockouts.png){#fig-stockouts width=100%}
+
+@fig-live shows the expected-demand side of the log. Both suspensions fell overnight, when expected demand is near its daily low. @fig-stockouts shows the availability side, which is what the warnings page acts on. Full docks were about twice as common as empty stations over the nine days. The most stations with no open docks was 37, at 03:00 on December 14. The most with no bikes was 31, at 10:00 on December 15, when 34 stations were also full.
+
+## Edge case tests {#sec-tests}
+
+The job failed on December 8. The MTA feed contained no G alerts at all, a case we had not seen, and the empty alerts table lost its column types, so the parser stopped with `KeyError: 'alert type'`. The failed runs left hours 05:00 to 07:00 missing from the log. We fixed the column types, moved the status logic into `production_common.g_status`, and made `4_edge_case_tests.ipynb` the first task of every run.
+
+The committed version of the test notebook covers two areas. Its 16 G-status cases start with the December 8 feed and go on to cover a feed that does not answer, a feed without an entity list, suspensions inside and outside Greenpoint, delays that are not suspensions, line-wide alerts with no stops, expired and future alerts, alerts with no active period or an open-ended one, missing header text or alert type, and a malformed alert next to a valid one. Each case checks both the status level and that the alerts table keeps its columns and types. Its 5 weather cases cover an exact match, a missing hour with a neighbor one hour away, an hour with a null value, a nearest hour five hours away (which must raise an error), and an empty table. The notebook uses no network, writes nothing, and ends with an assertion, so a failed case stops the job before anything is scored or published.
+
+## Job reliability
+
+| Job | Runs | OK | Failed | First run (UTC) | Last run (UTC) | Median | Longest |
+|------------------------|-----:|-----:|------:|------------------|------------------|-------:|-------:|
+| `team-2-hourly` (hourly) | 144 | 144 | 0 | 2026-12-11 05:05 | 2026-12-17 03:05 | 177 s | 338 s |
+| `team-2-dev` (manual) | 11 | 10 | 1 | 2026-12-11 02:57 | 2026-12-12 19:31 | 177 s | 233 s |
+
+: Job run history in the class workspace. {#tbl-jobs}
+
+The scheduled job runs at five minutes past every hour, New York time (Quartz cron `0 5 * * * ?`), and has not failed since it was created in the class workspace (@tbl-jobs). The only failure in the class workspace was a 1.7-second development run on December 11, before the scheduled job started. A full run takes about three minutes on serverless compute, well inside the hourly window. The log starts on December 8, three days before the class job's first run, because it includes hours scored earlier in the team's first deployment.
+
+# Production evaluation
+
+## Setup
+
+Citi Bike published the October and November 2026 trip files after the model was frozen, so `5_production_evaluation.ipynb` scored every hour of both months and compared the predictions with real trips. Trips were cleaned with the same rules as our silver layer. The October file had 5,088,365 rows and the November file 3,729,718. After cleaning, 335,538 October trips and 235,705 November trips started at model stations, and 147 of the 153 stations had at least one trip. Historical weather came from the Open-Meteo archive, which returned all 1,464 hours.
+
+The evaluation panel has 223,992 station hours. After excluding hours when a station was inactive and the repeated 01:00 hour on November 1 (the end of daylight saving time), 211,400 remain. Two further exclusions leave 195,553 normal-service hours. The first is the 56 closure hours on 8 nights (October 12–15 and November 2–5, 9:45 pm to 5 am). The second is 55 hours between November 27 and 30, when the G ran in two sections and the MTA did not say which part was suspended.
+
+## Accuracy by period
+
+| Period (normal service) | Station hours | MAE | RMSE | Mean actual | Mean expected | Bias |
+|------------------------------------|---------:|------:|------:|-------:|-------:|-------:|
+| October | 104,779 | 1.541 | 2.728 | 3.164 | 2.706 | −14.5% |
+| November 1–15 | 47,669 | 1.396 | 2.466 | 2.645 | 2.320 | −12.3% |
+| November 16–30 (production window) | 43,105 | 1.235 | 2.078 | 2.168 | 2.056 | −5.1% |
+| October and November | 195,553 | 1.438 | 2.534 | 2.818 | 2.469 | −12.4% |
+| August–September test (step 1) | 182,338 | 1.540 | 2.632 | 3.249 | 3.067 | −5.6% |
+
+: Accuracy on unseen months. {#tbl-period}
+
+On the unseen months, RMSE was 2.534 over October and November, 3.7% lower than on the test months, and 2.078 in the production window (@tbl-period). RMSE alone flatters the later months, though. Mean demand fell from 3.16 departures per station hour in October to 2.17 in late November, and smaller counts carry smaller errors. Bias is the fairer comparison, and it shows a real gap. The model ran 14.5% low in October and 12.3% low in early November, more than twice its 5.6% offset on the test months. Riders in those months used Citi Bike more than the January–September data implies for that weather and season. By late November the bias was back to 5.1%, close to the test level (@fig-bias).
+
+![Bias of the live model by period, with RMSE in parentheses. Gray is the August–September test set from training; blue bars are months the model never saw.](figures/fig_bias_by_period.png){#fig-bias width=90%}
+
+## Accuracy by station group
+
+The group comparison matters most, because a model that ran low in one group and not the other would manufacture a G effect. In the production window the model was 2.9% low at the near-the-G stations and 7.7% low at the comparison stations, a gap of 4.8 points (@tbl-group). Over both months the gap narrows to 1.5 points (12.5% against 14.0%). The groups are treated similarly, but not identically. For that reason the closure check measures each group against its own normal-service ratio rather than against zero (@sec-closures).
+
+| Group | Station hours | MAE | RMSE | Mean actual | Mean expected | Bias, Nov 16–30 | Bias, Oct–Nov |
+|----------------------|--------:|-----:|-----:|------:|------:|--------:|--------:|
+| Near the G | 13,986 | 1.414 | 2.149 | 2.612 | 2.537 | −2.9% | −12.5% |
+| Comparison stations | 13,070 | 1.804 | 2.813 | 3.470 | 3.205 | −7.7% | −14.0% |
+| Far control stations | 16,049 | 0.616 | 1.063 | 0.720 | 0.702 | −2.5% | −4.7% |
+
+: Accuracy by station group in the production window. {#tbl-group}
+
+## Daily totals
+
+@fig-daily sums departures per day for the two groups the study compares. The expected line tracks the day-to-day swings, which come mostly from weekends and weather. Daily totals correlate at 0.87 near the G and 0.90 at the comparison stations. The largest miss for both groups is Thanksgiving, November 26. Near the G, 335 trips were taken against 1,330 expected (25%); at the comparison stations, 415 against 1,501 (28%). The training data runs from January to September and contains no Thanksgiving, so the model had no way to learn how riders behave on that day.
+
+![Daily departures at the near-the-G stations (top) and comparison stations (bottom), October 1 to November 30, 2026. Gray is the actual count from trip files; color is the live model's expectation for normal G service. The shaded band is the production window (November 16–30) and dotted red lines mark the eight Greenpoint closure nights. Extracted from `5_production_evaluation.ipynb`.](figures/nb5_daily_departures_cell18.png){#fig-daily width=100%}
+
+## The two closures {#sec-closures}
+
+The October and November closures give an out-of-sample test of the effect the project is about. The check compares actual and expected trips on closure nights (22:00 to 04:00) with the same clock hours on the other Monday–Thursday nights of the two months, separately for each group. Hours on federal holidays (Columbus Day, Veterans Day, Thanksgiving) were removed from both sides.
+
+| Group | Nights | Station hours | Actual trips | Expected trips | Actual / expected |
+|------------------------|------------------|--------:|--------:|--------:|--------:|
+| Near the G | Closure nights | 2,116 | 2,807 | 2,630.5 | 1.067 |
+| Near the G | Other weeknights | 6,529 | 6,643 | 6,996.5 | 0.949 |
+| Comparison stations | Closure nights | 2,105 | 2,947 | 3,066.7 | 0.961 |
+| Comparison stations | Other weeknights | 6,421 | 7,877 | 8,075.7 | 0.975 |
+
+: Closure nights against other weeknights, same clock hours. {#tbl-closure}
+
+On closure nights the near-the-G stations ran at 1.12 times their usual actual-to-expected ratio, while the comparison stations ran at 0.99 times theirs. Relative to the comparison group, trips near the G therefore rose 14.1% (@tbl-closure). Taken one night at a time (@fig-closure), the near-the-G stations came out ahead on 7 of 8 nights. If closures made no difference, each night would be a coin flip, and 7 or more of 8 would occur by chance with probability 0.035. Columbus Day removes two hours from the night of October 12, leaving only 4 of 6 hours and 69 trips near the G. Counting full nights only, the result is 6 of 7 (p = 0.062). The direction is consistent, and whether it crosses the 5% line depends on how one partial night is counted. We read it as support for the stage 4 finding rather than as proof on its own.
+
+![Near-the-G stations relative to comparison stations on each closure night, in percent, after scaling each group by its own ratio on normal weeknights. The gray bar (October 12) covers only 4 of 6 hours because of the Columbus Day exclusion. Recomputed from `evaluation/evaluation_hourly.parquet`; the values match the per-night table in `5_production_evaluation.ipynb` (`data/closure_per_night.csv`).](figures/fig_closure_nights.png){#fig-closure width=95%}
+
+# Limitations and conclusion
+
+## Limitations
+
+- **The model runs low on new months.** The 12.4% underprediction over October and November is more than twice the test-set offset. A monitor reading live demand against this baseline would flag busy hours as above normal even with the G running. The bias shrank to 5.1% by late November, but we have not built a correction for it. Retraining with October and November, or adding a rolling level adjustment, is the obvious next step.
+- **Holidays the model has not seen.** Thanksgiving came in at about a quarter of expected trips. Christmas will fall in the live window and is also absent from training.
+- **The live G effect cannot be measured yet.** The two suspensions in @fig-live were logged, but actual December trips only become available when Citi Bike publishes the December file in early January. Until then the log holds the counterfactual and availability, but no realized demand.
+- **The closure evidence rests on eight nights from two weeks.** The trip counts are large, but the number of independent nights is small, and the result sits at the edge of the 5% level. Something other than the closure that happened in those weeks cannot be ruled out.
+- **One weather cell for all stations.** Every station uses the same Open-Meteo grid cell, as in training. Local showers that hit part of the area are invisible to the model.
+- **The warnings forecast has not been scored.** The one- and two-hour bike and dock forecasts rest on simple rules (recent rate and same-hour median). We have not compared them against what happened next.
+- **Short production record.** The scheduled job in the class workspace has run for six days. 144 successful runs show that the pipeline is stable, but not how it handles feed changes over months.
+
+## Conclusion
+
+We took a model that could only be scored after the fact and made it run every hour. Dropping the four-week baseline made it possible to build every input live, and it cost no accuracy: the live model's test RMSE of 2.626 is lower than the stage 4 model's 2.668. On two months the model had not seen, accuracy held, with RMSE of 2.534 overall and 2.078 in the production window. Bias did not hold as well, and it is the main weakness we found. The pipeline itself has been dependable since the December 8 failure. That failure became the first edge case test, and the scheduled job has since run 144 times without an error, logging bikes, docks, expected demand, and G status for 204 stations every hour, including two overnight Greenpoint suspensions. The out-of-sample closures point the same way as our earlier analysis, with trips near the G about 14% above comparison stations on closure nights. When the December trip file is published, the log can be scored the same way, and the two suspensions it recorded will give a live test of that result.
+
+# Appendix: reproducing this report {.unnumbered}
+
+All inputs are in `teams/team-2/report/`:
+
+- `pull_databricks.py` downloads the live logs, published pages, and job history from the class workspace into `data/live/`. It uses the `cuny-professor` profile and only list, get, and download calls.
+- `build_assets.py` extracts the figures embedded in notebooks 1 and 5, copies the evaluation tables, derives the summary tables in `data/`, and draws the new figures in `figures/`.
+- `quarto render final_report.qmd` builds this document.
+
+Source files for the tables: @tbl-test `data/test_scores_aug_sep.csv`; @tbl-live `data/live_log_summary.csv`; @tbl-jobs `data/job_reliability.csv`; @tbl-period `data/accuracy_by_period.csv`; @tbl-group `data/accuracy_by_group_production_window.csv`; @tbl-closure `data/closure_nights_check.csv`. The per-night closure values and sign tests are in `data/closure_per_night.csv` and `data/closure_sign_test.csv`, and the non-normal G status hours are in `data/g_status_disruptions.csv`.
