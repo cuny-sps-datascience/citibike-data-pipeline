@@ -1,6 +1,6 @@
 # Team 3 job configuration (class workspace)
 
-Five jobs run the notebooks from the `team-3` branch (Git source, path `teams/team-3/`). Each job uses serverless compute in **Standard** mode (`performance_target: STANDARD`, the lower-cost setting), one task
+Five job definitions run the notebooks from the `team-3` branch (Git source, path `teams/team-3/`). In the class workspace the four dev jobs exist and are started by hand (December 15 and 17); the production scoring job has not been created yet, and the deployed dev tasks we inspected allow up to three retries. Each definition uses serverless compute in **Standard** mode (`performance_target: STANDARD`, the lower-cost setting), one task
 per notebook, maximum one concurrent run, and no retries (a failed run is investigated, not repeated automatically). Use serverless
 environment **Standard v6 or later** (MLflow 3) where the job lets you choose (an older MLflow 2 environment has not been tested end to end).
 The notebook defaults are the class workspace names, so the parameters below only need to be set where they differ from the default.
