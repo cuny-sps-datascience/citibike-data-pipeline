@@ -22,3 +22,12 @@ resources:
               run_mode: "production"
               max_poll_age_minutes: "60"
           max_retries: 0
+        - task_key: publish_page
+          depends_on:
+            - task_key: score
+          notebook_task:
+            notebook_path: teams/team-3/4_publish_page
+            source: GIT
+            base_parameters:
+              run_mode: "production"
+          max_retries: 0

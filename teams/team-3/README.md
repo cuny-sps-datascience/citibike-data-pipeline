@@ -21,7 +21,9 @@ The layout follows the class `free_edition_models` template. Table and schema na
 | `1_train_team3.py` | Builds training examples from station status and station information, uses the readings available in the training window (and records their date range), checks both outcomes have usable training and holdout data before fitting, fits the bike and dock models, logs them to MLflow, registers both and then moves `challenger` to both together | When retraining (manual or a job) |
 | `2_register_champion.py` | Checks both `challenger` versions (finished Team 3 training run; one probability per reading) and records their holdout results and training dates; then moves `champion` for both (and tries to put the earlier champions back if a move fails, naming any it could not restore) | After training, by hand |
 | `3_predict_team3.py` | Reads the latest readings, loads the models by alias from MLflow, scores every station, marks the top five per area and outcome, and appends one row per station and outcome to one predictions table | Every 30 minutes (job) |
-| `team3_features.py` | The approved definitions (usable readings, warm-up, 60-minute label, inputs), the ACS file check and the MLflow model wrapper | Imported by all five notebooks |
+| `4_publish_page.py` | Builds the public page from the newest poll (map of scored stations, current alerts per area for bikes and open docks) and, in production, uploads it to `contributions/team-3/public/index.html` in the class bucket | After each production scoring run (last task of the job) |
+| `team3_features.py` | The approved definitions (usable readings, warm-up, 60-minute label, inputs), the ACS file check and the MLflow model wrapper | Imported by the first five notebooks |
+| `team3_page.py` | Builds the public page's HTML | Imported by `4_publish_page` |
 | `config.json` | Cohort, station-list and ACS file fingerprints, July trip archive fingerprints, model names, scoring window | Rarely changed |
 | `inputs/cohort_v1.csv` | The 100 training station IDs (checked against the fingerprint on every training run) | Fixed |
 | `inputs/acs_station_features_500m_v1.csv` | ACS 2020–2024 measures within 500 m for every station (rebuilt from the Team 3 ACS package; equals the approved model inputs for the 100 training stations) | Fixed |
@@ -42,6 +44,7 @@ The layout follows the class `free_edition_models` template. Table and schema na
 | `table_name` (setup notebooks) | `acs_station_features_500m_v1` / `team3_july_profiles_v2`; another name only for a test, and then pass that table to training |
 | `experiment` (every notebook) | Empty: `/Shared/citibike_team3_mlflow` |
 | `max_poll_age_minutes` (scoring) | `60` (the silver table lags the feed) |
+| `bucket`, `public_prefix`, `secret_scope` (public page) | `cuny-sps-citibike-archive`, `contributions/team-3/public`, `team-3-aws` |
 | `train_start`, `train_end`, `holdout_days` (training) | `2026-08-24`, `2026-09-28`, `7` (the approved window) |
 
 The notebooks were developed and tested in Databricks Free Edition with the same code; those test runs passed their own table names.
