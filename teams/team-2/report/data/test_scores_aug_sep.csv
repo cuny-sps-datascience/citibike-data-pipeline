@@ -1,0 +1,5 @@
+predictor,MAE,RMSE,mean actual,mean predicted
+four week baseline,1.622,2.863,3.255,3.198
+"LightGBM, stage 4",1.61,2.668,3.255,3.249
+"LightGBM, live",1.537,2.626,3.255,3.078
+"LightGBM, live (all hours)",1.54,2.632,3.249,3.067

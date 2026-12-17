@@ -1,0 +1,7 @@
+,value
+model_version,gbm_live_v1
+trained_from,2026-01-01
+trained_through,2026-09-30
+training_rows,831879
+n_estimators,153
+stations,153
