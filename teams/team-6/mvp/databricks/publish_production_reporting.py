@@ -1,46 +1,57 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # Publish Team 6 production reporting
-# MAGIC Run after the first scoring job creates the pinned Delta log. Only Team 6 reporting views and outcome tables are managed here.
+# MAGIC # Initialize Team 6 class-workspace reporting
+# MAGIC Creates the Team 6 outcome tables and reporting views from the class Unity Catalog forecast log. Historical Free Edition runs are not imported. Keep the hourly schedule paused until the instructor approves production monitoring.
 
 # COMMAND ----------
 
-from datetime import datetime, timezone
 import json
+from datetime import datetime, timezone
 from pathlib import Path
-
-import pandas as pd
 
 dbutils.widgets.text("job_id", "", "Hourly scoring job ID")
 dbutils.widgets.text("workspace_id", "", "Databricks workspace ID")
-dbutils.widgets.text("schedule_start_utc", "", "First active :10 UTC trigger, with offset")
+dbutils.widgets.text("schedule_start_utc", "", "First active :10 UTC trigger; leave blank while schedule is paused")
 release = json.loads(Path("release.json").read_text())
-job_id = str(int(dbutils.widgets.get("job_id")))
-workspace_id = str(int(dbutils.widgets.get("workspace_id")))
-start = datetime.fromisoformat(dbutils.widgets.get("schedule_start_utc"))
-if start.tzinfo is None or start.utcoffset() is None:
-    raise ValueError("The first trigger must have a UTC offset.")
-start = start.astimezone(timezone.utc)
-if (start.minute, start.second, start.microsecond) != (10, 0, 0):
-    raise ValueError("Use the first enabled hour at :10 UTC.")
+job_id = dbutils.widgets.get("job_id").strip()
+workspace_id = dbutils.widgets.get("workspace_id").strip()
+if not job_id.isdigit() or not workspace_id.isdigit():
+    raise ValueError("Set job_id and workspace_id to the class workspace's numeric IDs.")
+schedule_start = dbutils.widgets.get("schedule_start_utc").strip()
+
+if schedule_start:
+    start = datetime.fromisoformat(schedule_start)
+    if start.tzinfo is None or start.utcoffset() is None:
+        raise ValueError("The first trigger must include a UTC offset.")
+    start = start.astimezone(timezone.utc)
+    if (start.minute, start.second, start.microsecond) != (10, 0, 0):
+        raise ValueError("Use the first active hourly trigger at :10 UTC.")
+    first_trigger_sql = f"TIMESTAMP '{start:%Y-%m-%d %H:%M:%S}'"
+else:
+    # The schedule is paused, so no scheduled target hours are due yet.
+    first_trigger_sql = "CAST(NULL AS TIMESTAMP)"
 
 catalog, schema, table = release["predictions_table"].split(".")
 if not all(name.replace("_", "").isalnum() for name in (catalog, schema, table)):
     raise ValueError("Expected a nonquoted qualified Unity Catalog table.")
 namespace = f"{catalog}.{schema}"
+forecasts = release["predictions_table"]
+model = release["model_version"]
+model_dir = release["model_dir"].rstrip("/")
+station_bundle = f"{model_dir}/stations.parquet"
 spark.conf.set("spark.sql.session.timeZone", "UTC")
+
+if not model_dir.startswith("/Volumes/"):
+    raise ValueError("The class model bundle must be stored in a Unity Catalog volume.")
+station_count = spark.read.parquet(station_bundle).select("station_id").distinct().count()
+if station_count != int(release["expected_station_count"]):
+    raise ValueError("The pinned station bundle does not match the expected cohort size.")
 
 # COMMAND ----------
 
 def create_view(name, statement):
     spark.sql(f"CREATE OR REPLACE VIEW {namespace}.team6_station_{name} AS {statement}")
 
-
-root = release["model_dir"].split("/expansion-sept-")[0]
-forecasts = release["predictions_table"]
-model = release["model_version"]
-columns = ("station_id, target_hour_utc, issued_at_utc, model_name, model_version, requested_model, "
-           "model_used, received_at_utc, predicted_departures")
 
 spark.sql(f"""
     CREATE TABLE IF NOT EXISTS {namespace}.team6_station_verified_counts (
@@ -52,27 +63,28 @@ spark.sql(f"""
         target_month STRING NOT NULL, label_available_at_utc TIMESTAMP NOT NULL
     ) USING DELTA
 """)
+
 create_view("job_history", f"""
     SELECT run_id, trigger_type, min(period_start_time) AS started_at_utc,
            max(period_end_time) AS last_recorded_at_utc,
            max_by(result_state, CASE WHEN result_state IS NULL THEN NULL ELSE period_end_time END) AS result_state,
            max_by(termination_code, CASE WHEN termination_code IS NULL THEN NULL ELSE period_end_time END) AS termination_code
     FROM system.lakeflow.job_run_timeline
-    WHERE workspace_id = '{workspace_id}'
-      AND job_id = '{job_id}'
+    WHERE workspace_id = '{workspace_id}' AND job_id = '{job_id}'
     GROUP BY run_id, trigger_type
 """)
+
 create_view("hourly_operations", f"""
     WITH bounds AS (
-        SELECT TIMESTAMP '{start:%Y-%m-%d %H:%M:%S}' AS first_trigger,
+        SELECT {first_trigger_sql} AS first_trigger,
                date_trunc('hour', current_timestamp() - INTERVAL 10 MINUTE) + INTERVAL 10 MINUTE AS last_trigger
     ), due AS (
-        SELECT explode(CASE WHEN last_trigger >= first_trigger
+        SELECT explode(CASE WHEN first_trigger IS NOT NULL AND last_trigger >= first_trigger
                        THEN sequence(first_trigger, last_trigger, INTERVAL 1 HOUR) ELSE array() END) AS trigger_time
         FROM bounds
     ), roster AS (
         SELECT sort_array(collect_set(CAST(station_id AS STRING))) AS expected_station_ids
-        FROM parquet.`{release["model_dir"]}/stations.parquet`
+        FROM parquet.`{station_bundle}`
     ), saved AS (
         SELECT target_hour_utc, sort_array(collect_set(station_id)) AS station_ids,
                max(issued_at_utc) AS last_issue_at_utc, count(DISTINCT station_id) AS timely_stations,
@@ -111,51 +123,15 @@ create_view("hourly_operations", f"""
     LEFT JOIN history USING (target_hour_utc)
 """)
 
-registry_source = Path(root) / "professor-adaptations-20261123/predictions"
-demo_source = Path(root) / "1943632/predictions/next_hour_20261123T180907362337Z.parquet"
-archives = [
-    pd.read_parquet(registry_source / name).assign(source="nov23_registry_parquet")
-    for name in ("next_hour_20261123T183913911923Z.parquet", "next_hour_20261123T183917426857Z.parquet")
-]
-archives.append(pd.read_parquet(demo_source).assign(
-    source="nov23_demo_parquet", model_name="volume_demo", model_version="1943632",
-))
-# Spark cannot read the original Pandas Parquet nanosecond encoding. The
-# archived issue, target, and receipt times are exactly microsecond-aligned.
-archive = pd.concat(archives, ignore_index=True).assign(trigger_type="historical_smoke")
-timestamps = {"target_hour_utc", "issued_at_utc", "received_at_utc"}
-kinds = {"predicted_departures": "DOUBLE", **dict.fromkeys(timestamps, "TIMESTAMP")}
-fields = ["source", "trigger_type", *columns.split(", ")]
-records = []
-for row in archive[fields].itertuples(index=False, name=None):
-    normalized = []
-    for field, value in zip(fields, row):
-        if pd.isna(value):
-            value = None
-        elif field in timestamps:
-            value = pd.Timestamp(value)
-            if value.nanosecond:
-                raise ValueError(f"Archived {field} cannot be represented exactly in Delta.")
-            value = value.to_pydatetime()
-        elif field == "predicted_departures":
-            value = float(value)
-        else:
-            value = str(value)
-        normalized.append(value)
-    records.append(tuple(normalized))
-archived_table = f"{namespace}.team6_station_recovered_parquet"
-archive_schema = ", ".join(f"{field} {kinds.get(field, 'STRING')}" for field in fields)
-spark.createDataFrame(records, archive_schema).write.mode("overwrite").saveAsTable(archived_table)
-
+# This view starts with class-workspace forecasts only. The old Free Edition
+# smoke-test tables and Parquet exports are intentionally not referenced.
+columns = ("station_id, target_hour_utc, issued_at_utc, model_name, model_version, requested_model, "
+           "model_used, received_at_utc, predicted_departures")
 create_view("forecast_history", f"""
-    SELECT 'pinned_release' AS source, trigger_type, {columns} FROM {forecasts}
-    UNION ALL
-    SELECT 'dec03_replay_validation', 'historical_smoke', {columns} FROM {namespace}.team6_pr82_research_20261203
-    UNION ALL
-    SELECT 'dec02_delta_validation', 'historical_smoke', {columns} FROM {namespace}.team6_pr82_validation_willn9
-    UNION ALL
-    SELECT source, trigger_type, {columns} FROM {archived_table}
+    SELECT 'pinned_release' AS source, trigger_type, {columns}
+    FROM {forecasts}
 """)
+
 create_view("forecast_outcomes", f"""
     WITH outcomes AS (
         SELECT station_id, hour_utc, max(departures) AS departures
@@ -187,6 +163,7 @@ create_view("forecast_outcomes", f"""
            CASE WHEN outcome_status = 'scored' THEN abs(predicted_departures - departures) END AS absolute_error
     FROM joined
 """)
+
 create_view("daily_live_accuracy", f"""
     SELECT date(from_utc_timestamp(target_hour_utc, 'America/New_York')) AS target_date_ny,
            model_version, trigger_type, count(*) AS forecast_rows,
@@ -198,6 +175,6 @@ create_view("daily_live_accuracy", f"""
     GROUP BY 1, 2, 3
 """)
 
-for view in ("job_history", "hourly_operations", "forecast_history", "daily_live_accuracy"):
+for view in ("job_history", "hourly_operations", "forecast_history", "forecast_outcomes", "daily_live_accuracy"):
     print(f"Verified {namespace}.team6_station_{view}")
     display(spark.table(f"{namespace}.team6_station_{view}").limit(12))
