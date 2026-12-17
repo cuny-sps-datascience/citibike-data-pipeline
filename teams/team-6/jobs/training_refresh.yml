@@ -23,7 +23,7 @@ resources:
           disable_auto_optimization: true
           timeout_seconds: 1200
           notebook_task:
-            notebook_path: /Users/randy.howk60@login.cuny.edu/DATA622_Team6_NextHour/weekly-refresh-20261204/mvp/databricks/check_weekly_release
+            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/weekly-refresh-20261204/mvp/databricks/check_weekly_release
             source: WORKSPACE
             base_parameters:
               prepared_panel_dir: /Volumes/citibike_project/team_6/inputs/team6_next_hour/expansion-april-october-20261203
@@ -47,7 +47,7 @@ resources:
           disable_auto_optimization: true
           timeout_seconds: 1200
           notebook_task:
-            notebook_path: /Users/randy.howk60@login.cuny.edu/DATA622_Team6_NextHour/weekly-refresh-20261204/mvp/databricks/train_release_aware
+            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/weekly-refresh-20261204/mvp/databricks/train_release_aware
             source: WORKSPACE
             base_parameters:
               prepared_panel_dir: "{{tasks.check_sources.values.prepared_panel_dir}}"

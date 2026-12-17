@@ -22,7 +22,7 @@ resources:
           retry_on_timeout: false
           disable_auto_optimization: true
           notebook_task:
-            notebook_path: /Users/randy.howk60@login.cuny.edu/DATA622_Team6_NextHour/production-scheduled-feed/mvp/databricks/score_station_demand
+            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/production-scheduled-feed/mvp/databricks/score_station_demand
             source: WORKSPACE
             base_parameters:
               release_id: team6-station-demand-20261203
