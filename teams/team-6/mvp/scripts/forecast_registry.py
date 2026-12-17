@@ -12,7 +12,7 @@ from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 from mlflow.models import infer_signature
 
-MODEL_NAME = "workspace.citibike_3h.team6_next_hour_departures"
+MODEL_NAME = "citibike_project.team_6.team6_next_hour_departures"
 
 
 def forecast_request(as_of, mode="both", station_id="", forecasts=None):

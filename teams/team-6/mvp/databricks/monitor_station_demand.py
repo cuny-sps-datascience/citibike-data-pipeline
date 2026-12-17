@@ -15,6 +15,7 @@ dbutils.library.restartPython()
 
 from pathlib import Path
 import sys
+import json
 
 import pandas as pd
 
@@ -28,9 +29,12 @@ from mvp_data import ZONE
 from next_hour import issue_time
 from release_backtest import load_release_receipts
 
-dbutils.widgets.text("artifact_root", "/Volumes/workspace/citibike_3h/exports/team6_next_hour",
+dbutils.widgets.text("artifact_root", "/Volumes/citibike_project/team_6/exports/team6_next_hour",
                      "Root with saved predictions")
-dbutils.widgets.text("predictions_table", "", "Optional forecasts Delta table (catalog.schema.table)")
+release_path = MVP_ROOT / "databricks" / "release.json"
+release = json.loads(release_path.read_text()) if release_path.is_file() else {}
+dbutils.widgets.text("predictions_table", release.get("predictions_table", ""),
+                     "Optional forecasts Delta table (catalog.schema.table)")
 dbutils.widgets.text("target_start_utc", "", "First target timestamp for Delta monitoring (inclusive)")
 dbutils.widgets.text("target_end_utc", "", "End target timestamp for Delta monitoring (exclusive)")
 dbutils.widgets.text("outcomes_path", "", "Validated hourly station outcome Parquet")
@@ -40,7 +44,8 @@ dbutils.widgets.dropdown("latest_issue", "false", ["false", "true"], "Show lates
 dbutils.widgets.text("replay_as_of_utc", "", "Saved issue cutoff (blank uses current time)")
 dbutils.widgets.text("replay_lookback_hours", "24", "Replay lookback in target hours")
 dbutils.widgets.text("model_version", "", "Optional exact model version for Delta monitoring")
-dbutils.widgets.text("station_geometry_path", "", "Optional station map Parquet for latest issue")
+dbutils.widgets.text("station_geometry_path", release.get("station_geometry_path", ""),
+                     "Optional station map Parquet for latest issue")
 dbutils.widgets.text("station_status_path", "", "Optional issue-pinned station status Parquet")
 
 artifact_root = Path(dbutils.widgets.get("artifact_root").strip())

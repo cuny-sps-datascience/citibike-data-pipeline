@@ -37,7 +37,7 @@ dbutils.widgets.text("max_stations", "32", "Maximum stations for expanded runs")
 dbutils.widgets.text("min_train_days", str(MIN_TRAIN_DAYS), "Minimum initial training days")
 dbutils.widgets.text("evaluation_start", SPLITS_COMMON["test"][0], "First evaluation date in New York")
 dbutils.widgets.text("evaluation_end", SPLITS_COMMON["test"][1], "Last evaluation date in New York")
-dbutils.widgets.text("artifact_root", "/Volumes/workspace/citibike_3h/exports/team6_next_hour",
+dbutils.widgets.text("artifact_root", "/Volumes/citibike_project/team_6/exports/team6_next_hour",
                      "Model output root")
 dbutils.widgets.text("fit_cutoff_utc", "", "Historical/deployment cutoff (blank uses now)")
 dbutils.widgets.text("release_receipts", "", "Optional verified release CSV")

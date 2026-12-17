@@ -12,11 +12,11 @@ from hourly_scoring import trigger_and_target, validate_scored_batch
 def test_hourly_job_pins_bundle_and_disables_all_automatic_retries():
     release = {
         "release_id": "team6-r1",
-        "model_dir": "/Volumes/workspace/citibike_3h/exports/r1/lightgbm",
+        "model_dir": "/Volumes/citibike_project/team_6/exports/r1/lightgbm",
         "model_version": "r1-lightgbm",
         "expected_station_count": 31,
-        "predictions_table": "workspace.citibike_3h.team6_station_hourly_forecasts",
-        "artifact_root": "/Volumes/workspace/citibike_3h/exports/r1",
+        "predictions_table": "citibike_project.team_6.team6_station_hourly_forecasts",
+        "artifact_root": "/Volumes/citibike_project/team_6/exports/r1",
     }
     path = "/Shared/team6/mvp/databricks/score_station_demand"
     job = build_job(release, path)

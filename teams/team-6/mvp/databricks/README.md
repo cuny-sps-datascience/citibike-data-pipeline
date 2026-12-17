@@ -1,5 +1,10 @@
 # Team 6 next-hour demand in Databricks
 
+For the instructor's class workspace, use profile `CLASS622`, catalog and schema
+`citibike_project.team_6`, and the job definitions in [the Team 6 jobs folder](../../jobs/README.md).
+The historical run links and paths below document experiments from the original
+Free Edition workspace; the release defaults now point to the class workspace.
+
 The model estimates **recorded departures** for the next New York clock hour. Given an issue time of 1:05 p.m., it predicts trips beginning from 2:00 through 2:59 p.m. The [production runbook](../submission/RUNBOOK.md) covers the pinned 31-station release, hourly job, and grading demo. Below are the six-station reproduction and the expanded model's training and evaluation procedures. Inventory and unmet demand require separate evidence.
 
 ## Final project plan

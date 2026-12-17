@@ -1,0 +1,34 @@
+# Team 6 Databricks jobs
+
+The class workspace uses catalog `citibike_project`, schema `team_6`, and the
+`inputs` and `exports` Unity Catalog volumes. `hourly_scoring.yml` defines the
+31-station scorer, scheduled hourly at :10 UTC. It starts paused so the instructor
+can verify the bundle, tables, and run before enabling the schedule.
+
+`training_refresh.yml` is a manual run. It checks the Citi Bike release listing,
+reads the class workspace's silver station tables, and trains only after it has
+staged a verified November archive and prepared the October evaluation panel.
+The training task is gated by `training_ready`; a missing release does not turn
+into a zero or launch a partial evaluation.
+
+Before creating the jobs, upload the prepared panel, station map, October seed,
+and hourly model bundle to the paths in the job parameters. From the repository
+root, the prepared assets are under the ignored `.local` directory:
+
+```sh
+databricks fs cp -r teams/team-6/.local/station-expansion-20261202/panel-april-october \
+  dbfs:/Volumes/citibike_project/team_6/inputs/team6_next_hour/expansion-april-october-20261203 -p CLASS622
+databricks fs cp -r teams/team-6/.local/station-expansion-20261202/october-week-seed \
+  dbfs:/Volumes/citibike_project/team_6/inputs/team6_next_hour/weekly-refresh-20261204/october-seed -p CLASS622
+databricks fs cp -r teams/team-6/.local/model-handoff/20261203T123817094397Z-lightgbm/model \
+  dbfs:/Volumes/citibike_project/team_6/exports/team6_next_hour/expansion-sept-20261203/models/20261203T123817094397Z/lightgbm -p CLASS622
+```
+
+Keep training outputs under the `exports` volume. The YAML notebook paths identify
+the workspace copies of the notebooks; update those paths if the class workspace
+stores them in a different folder.
+
+The trainer reports the matched October metrics in MLflow and the notebook
+output. Compare those metrics with the documented baseline before changing the
+hourly release. The hourly job records row coverage, weather freshness, fallback
+count, exact model version, and Delta readback for each scheduled target.

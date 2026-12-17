@@ -24,7 +24,7 @@ sys.path.insert(0, str(MVP_ROOT / "scripts"))
 from next_hour import fit_and_save
 
 dbutils.widgets.text("data_dir", "", "Data volume path (blank uses Git-folder MVP data)")
-dbutils.widgets.text("artifact_root", "/Volumes/workspace/citibike_3h/exports/team6_next_hour",
+dbutils.widgets.text("artifact_root", "/Volumes/citibike_project/team_6/exports/team6_next_hour",
                      "Output directory in an existing Unity Catalog volume")
 
 data_dir = Path(dbutils.widgets.get("data_dir").strip() or MVP_ROOT / "data")

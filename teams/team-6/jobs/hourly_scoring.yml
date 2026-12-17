@@ -1,0 +1,37 @@
+resources:
+  jobs:
+    team6_hourly_station_demand:
+      name: DATA622 Team 6 hourly station demand
+      description: Score the 31-station release and save an auditable next-hour forecast every hour.
+      max_concurrent_runs: 1
+      queue:
+        enabled: false
+      schedule:
+        quartz_cron_expression: 0 10 * * * ?
+        timezone_id: UTC
+        pause_status: PAUSED
+      environments:
+        - environment_key: team6
+          spec:
+            environment_version: "4"
+      tasks:
+        - task_key: score_hour
+          environment_key: team6
+          timeout_seconds: 900
+          max_retries: 0
+          retry_on_timeout: false
+          disable_auto_optimization: true
+          notebook_task:
+            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/production-scheduled-feed/mvp/databricks/score_station_demand
+            source: WORKSPACE
+            base_parameters:
+              release_id: team6-station-demand-20261203
+              model_dir: /Volumes/citibike_project/team_6/exports/team6_next_hour/expansion-sept-20261203/models/20261203T123817094397Z/lightgbm
+              expected_model_version: 20261203T123817094397Z-lightgbm
+              expected_station_count: "31"
+              artifact_root: /Volumes/citibike_project/team_6/exports/team6_next_hour/production-20261203
+              predictions_table: citibike_project.team_6.team6_station_hourly_forecasts
+              mode: both
+              scheduled_trigger_utc: "{{job.trigger.time.iso_datetime}}"
+              job_trigger_type: "{{job.trigger.type}}"
+              job_run_id: "{{job.run_id}}"
