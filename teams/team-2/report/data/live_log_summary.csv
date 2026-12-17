@@ -1,0 +1,24 @@
+,value
+first logged hour,2026-12-08 01:00
+last logged hour,2026-12-16 22:00
+hours in span,214
+hours logged,211
+hours missing,3
+prediction rows,43044
+stations logged,204
+model stations,153
+shared F/G stations,51
+rows with weather note 'exact hour',42228
+rows with another weather note,0
+rows with no weather note,816
+G status rows,225
+G status hours,211
+hours normal,186
+hours changes,11
+hours suspended,14
+hours unknown,0
+mean operating stations per hour,193.5
+mean stations with no bikes per hour,10.0
+max stations with no bikes in an hour,31
+mean stations with no docks per hour,20.1
+max stations with no docks in an hour,37
