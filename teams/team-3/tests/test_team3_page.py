@@ -74,4 +74,3 @@ def test_times_are_new_york():
     page = P.build_page(poll_rows(), stations(), POLL)
     # Confirm 19:32 UTC shows as 2:32 PM and the target an hour later.
     assert 'Tue Dec 15, 2:32 PM' in page and 'Tue Dec 15, 3:32 PM' in page
-

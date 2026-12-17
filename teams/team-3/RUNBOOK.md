@@ -25,14 +25,14 @@ workspace names; the jobs are listed in `JOBS.md` (one YAML file per job in `job
 | 1 | `1_train_team3` (`team3_training`) | First run, then when retraining | New model versions for both outcomes, then alias `challenger` on both; one MLflow run per model |
 | 2 | `3_predict_team3` with `run_mode = dev` (`team3_scoring_dev`) | After training, to try the challenger | Rows in `team3_station_predictions_dev` |
 | 3 | `2_register_champion` (`team3_promote_champion`) | After training, by Team 3's decision | `champion` moved to both challengers, only if every check passes; if a move fails, the earlier champions are put back (any that could not be are named in the error) |
-| 4 | `3_predict_team3`, then `4_publish_page`, with `run_mode = production` (`team3_scoring`) | Every 30 minutes | Rows in `team3_station_predictions`; one MLflow scoring run each time; the public page updated |
+| 4 | `3_predict_team3`, then `4_publish_page`, with `run_mode = production` (`team3_scoring`) | Every 30 minutes (planned; not created yet) | Rows in `team3_station_predictions`; one MLflow scoring run each time; the public page updated |
 
 ## Jobs
 - **Scoring:** `3_predict_team3` every 30 minutes (cron `0 2/30 * * * ?`, UTC), `run_mode=production`, `max_poll_age_minutes=60`.
   Maximum one concurrent run, no retries. A rerun for the same poll adds nothing.
 - **Training:** `1_train_team3`, defaults (silver tables, `train_start=2026-08-24`, `train_end=2026-09-28`, `holdout_days=7`). It only
   registers `challenger`; it never changes `champion`. It sorts the examples by poll time, then station, so the same dates and tables
-  always give the same model. A retrain is equivalent to the approved models, not identical (see `README.md`, Not done).
+  always give the same model. A retrain is equivalent to the approved models, not identical (see `README.md`, Not done); the December 15 class retrain matched the earlier sorted retrain to three decimals on the development holdout.
 - **Promotion:** `2_register_champion`, defaults. It moves `champion` only when both challengers pass the checks below.
 
 ## What stops a run (on purpose)
