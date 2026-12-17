@@ -1,7 +1,7 @@
 command: ["streamlit", "run", "app.py"]
 env:
   - name: TEAM_SCHEMA
-    value: "workspace.team_8"
+    value: "citibike_project.team_8"
   - name: DATABRICKS_WAREHOUSE_ID
     valueFrom: sql-warehouse
   - name: SCORING_JOB_ID
