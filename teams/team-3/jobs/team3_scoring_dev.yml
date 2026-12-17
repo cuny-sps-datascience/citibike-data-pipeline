@@ -1,0 +1,24 @@
+# Team 3 job definition for the class workspace (serverless; see JOBS.md). The professor fills in git_url.
+resources:
+  jobs:
+    team3_scoring_dev:
+      name: Team 3 - scoring (dev, challenger)
+      max_concurrent_runs: 1
+      performance_target: STANDARD
+      schedule:
+        quartz_cron_expression: "0 2/30 * * * ?"
+        timezone_id: UTC
+        pause_status: PAUSED  # unpause after team3_training has set challenger
+      git_source:
+        git_url: <class repository URL>
+        git_provider: gitHub
+        git_branch: team-3
+      tasks:
+        - task_key: score
+          notebook_task:
+            notebook_path: teams/team-3/3_predict_team3
+            source: GIT
+            base_parameters:
+              run_mode: "dev"
+              max_poll_age_minutes: "60"
+          max_retries: 0

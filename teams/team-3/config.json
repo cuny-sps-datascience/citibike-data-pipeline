@@ -1,0 +1,22 @@
+{
+  "cohort_sha256": "3d5bf5cd0594981fb60b995a08f6c305b2927122ae1299021e413a1b35414ff3",
+  "areas_file": "inputs/station_areas_v1.csv",
+  "areas_sha256": "06690d0b939148759a5b50b5d3e83634df4d19bca814a02c85ea97cd416b94ea",
+  "areas_stations": 2526,
+  "areas_source": "Team 3 ACS crosswalk file station_buffer_coverage_500m_2024.csv (containing census tract; county code gives the area), SHA-256 4511eaf0a83dd9b7e91b7e6e79040a314e186c07eda1623469f1de3ae044df00",
+  "model_names": {
+    "bike": "team3_bike_shortage_hgb",
+    "dock": "team3_dock_shortage_hgb"
+  },
+  "history_minutes": 40,
+  "horizon_minutes": 60,
+  "note": "Table and schema names are job parameters; the notebook defaults are the class workspace values (citibike_project). The models are trained on the 100 cohort stations (cohort_sha256) and score every station in areas_file. The bike model also uses the July 2026 trip profiles built once by 0_build_july_profiles from july_trip_archives (chosen by the December 4-11 live comparison); the dock model does not.",
+  "history_note": "Minutes of readings read before the oldest allowed poll (30-minute warm-up plus margin). The poll age limit is the job parameter max_poll_age_minutes (default 60 for the silver table).",
+  "july_trip_archives": {
+    "202607-citibike-tripdata.zip": "9aeb4f2a1744ce4a81ab5a2bc999bb3e7794fc0a010415e64aeb80283a0c21c0",
+    "JC-202607-citibike-tripdata.csv.zip": "13618a51bb41cb20cf88796282fc9e2355e16d41aac534eb26ade90ed0707aad"
+  },
+  "acs_file": "inputs/acs_station_features_500m_v1.csv",
+  "acs_sha256": "119ed9b5ade6bd7e66f9b77a8231e8585f34501c8643d3d7b94ab445ba573759",
+  "acs_source": "ACS 2020-2024 five-year estimates within 500 m of each station, rebuilt December 14 from the Team 3 package files acs_measures_2020_2024_tracts.csv (SHA-256 0fb291f4...) and station_tract_crosswalk_500m_2024.csv (SHA-256 f5e2d740...) with the November 24 method (published as contributions/team-3/acs/2020-2024/station_features_500m/v1/); for the 100 cohort stations it equals the approved model inputs within 7.3e-12"
+}
