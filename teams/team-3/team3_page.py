@@ -96,7 +96,7 @@ def build_page(latest, stations, updated_utc):
 <div id="map"></div>
 <p class="note key"><span><i class="dot" style="background:#c0392b"></i>Higher chance of zero bikes</span><span><i class="dot" style="background:#2a78d6"></i>Higher chance of zero open docks</span><span>Larger dot: higher chance. Black ring: alert.</span></p>
 {tables}
-<p class="note">Each poll, every station that is in service, has recent readings and is not already at zero is scored. The five highest-risk stations in each area are flagged, separately for bikes and open docks. Models: bikes, histogram gradient boosting with July trip profiles (version {html.escape(versions.get('bike', '–'))}); open docks, histogram gradient boosting (version {html.escape(versions.get('dock', '–'))}).</p>
+<p class="note">Each poll, every station that is in service, has recent readings and is not already at zero is scored. Up to five of the highest-risk stations in each area are flagged, separately for bikes and open docks. Models: bikes, histogram gradient boosting with July trip profiles (version {html.escape(versions.get('bike', '–'))}); open docks, histogram gradient boosting (version {html.escape(versions.get('dock', '–'))}).</p>
 </main>
 <script>
 const S = {points};

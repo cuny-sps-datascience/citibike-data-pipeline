@@ -43,9 +43,11 @@ def map_data(page):
 def test_page_lists_alerts_by_outcome_and_escapes_names():
     """Each outcome's alert table shows its alert stations; station names are escaped."""
     page = P.build_page(poll_rows(), stations(), POLL)
-    # Confirm a complete page with both alert tables and the escaped name.
+    # Confirm a complete page.
     assert page.startswith('<!DOCTYPE html>') and page.rstrip().endswith('</html>')
+    # Confirm both alert tables are present.
     assert 'Zero bikes: current alerts' in page and 'Zero open docks: current alerts' in page
+    # Confirm the station name is escaped outside the map data.
     assert 'W 4 St &amp; &lt;Mercer&gt;' in page and '<Mercer>' not in page.split('<script>')[0]
     # Confirm the right risks are shown as percents.
     assert '81%' in page and '62%' in page
@@ -54,8 +56,9 @@ def test_page_lists_alerts_by_outcome_and_escapes_names():
 def test_map_has_every_station_with_a_location():
     """The map gets one point per located station, with both risks and the alert flag."""
     points = map_data(P.build_page(poll_rows(), stations(), POLL))
-    # Confirm the station without a location is left off and the alert flags are right.
+    # Confirm the station without a location is left off.
     assert [p['n'] for p in points] == ['W 4 St & <Mercer>', 'Atlantic Ave']
+    # Confirm the risks and alert flags on each point.
     assert points[0]['pb'] == 0.81 and points[0]['a'] is True and points[1]['pd'] == 0.62 and points[1]['a'] is True
 
 
