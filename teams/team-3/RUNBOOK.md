@@ -25,7 +25,7 @@ workspace names; the jobs are listed in `JOBS.md` (one YAML file per job in `job
 | 1 | `1_train_team3` (`team3_training`) | First run, then when retraining | New model versions for both outcomes, then alias `challenger` on both; one MLflow run per model |
 | 2 | `3_predict_team3` with `run_mode = dev` (`team3_scoring_dev`) | After training, to try the challenger | Rows in `team3_station_predictions_dev` |
 | 3 | `2_register_champion` (`team3_promote_champion`) | After training, by Team 3's decision | `champion` moved to both challengers, only if every check passes; if a move fails, the earlier champions are put back (any that could not be are named in the error) |
-| 4 | `3_predict_team3` with `run_mode = production` (`team3_scoring`) | Every 30 minutes | Rows in `team3_station_predictions`; one MLflow scoring run each time |
+| 4 | `3_predict_team3`, then `4_publish_page`, with `run_mode = production` (`team3_scoring`) | Every 30 minutes | Rows in `team3_station_predictions`; one MLflow scoring run each time; the public page updated |
 
 ## Jobs
 - **Scoring:** `3_predict_team3` every 30 minutes (cron `0 2/30 * * * ?`, UTC), `run_mode=production`, `max_poll_age_minutes=60`.
@@ -53,6 +53,7 @@ workspace names; the jobs are listed in `JOBS.md` (one YAML file per job in `job
 | `1_train_team3` | MLflow runs tagged `registration: pending`; if registration failed for the second model, one new version without an alias | Rerun; `challenger` moves only when both outcomes are registered |
 | `2_register_champion` | Runs tagged `promotion_check: failed` with the problems listed | Read the `problems` tag; `champion` did not move. If a move failed, the error says whether every earlier champion was put back and names any that was not; set those by hand before unpausing scoring |
 | `3_predict_team3` | A failed scoring run; rows only if the `append` tag says so | The next run scores the next poll; a rerun for the same poll adds nothing |
+| `4_publish_page` | The public page from the previous run (nothing is changed if the build or upload fails) | Check the `team-3-aws` secret scope and the error; the next run publishes again |
 
 An empty alert list is not an error: in the first 30 minutes after readings start, no station is warmed up yet.
 
