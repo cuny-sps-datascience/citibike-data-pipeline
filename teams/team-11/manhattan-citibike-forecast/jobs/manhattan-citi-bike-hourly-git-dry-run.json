@@ -1,0 +1,26 @@
+{
+  "name": "Manhattan Citi Bike Hourly Forecast Dry Run",
+  "max_concurrent_runs": 1,
+  "timeout_seconds": 900,
+  "git_source": {
+    "git_url": "https://github.com/cuny-sps-datascience/citibike-data-pipeline.git",
+    "git_provider": "gitHub",
+    "git_branch": "main"
+  },
+  "tasks": [
+    {
+      "task_key": "check_hourly_forecast",
+      "max_retries": 0,
+      "notebook_task": {
+        "source": "GIT",
+        "notebook_path": "teams/team-11/manhattan-citibike-forecast/jobs/04_live_forecast_versioned.ipynb",
+        "base_parameters": {
+          "active_model": "tweedie",
+          "publish_live": "false",
+          "project_schema": "YOUR_COURSE_CATALOG.YOUR_PROJECT_SCHEMA",
+          "model_volume": "/Volumes/YOUR_COURSE_CATALOG/YOUR_PROJECT_SCHEMA/YOUR_MODEL_VOLUME"
+        }
+      }
+    }
+  ]
+}

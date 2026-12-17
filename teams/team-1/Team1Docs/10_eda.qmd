@@ -1,0 +1,502 @@
+---
+title: "Citi Bike Availability: Exploratory Data Analysis"
+subtitle: "Which conditions at time t signal that a station will be empty or full 15 minutes later?"
+author: "Candace Grant · DATA 622 · Team 1"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    fig-dpi: 150
+    page-layout: full
+execute:
+  echo: false
+  warning: false
+  message: false
+jupyter: python3
+---
+
+```{python}
+#| tags: [parameters]
+DATA_PATH = "eda_train_sample_full.parquet"   # file exported by 10a_export_eda_sample
+REDUNDANT_RHO = 0.90                          # |Spearman| at or above this = near-duplicate features
+MI_ROWS = 60_000                              # rows used for mutual information
+SEED = 622
+```
+
+```{python}
+import warnings
+warnings.filterwarnings("ignore")
+import numpy as np, pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
+from scipy.cluster.hierarchy import linkage, leaves_list, dendrogram
+from scipy.spatial.distance import squareform
+from sklearn.metrics import average_precision_score
+from sklearn.feature_selection import mutual_info_classif
+from IPython.display import Markdown, display
+
+df = pd.read_parquet(DATA_PATH)
+df["prediction_time_utc"] = pd.to_datetime(df["prediction_time_utc"])
+
+COL = {"empty": "#2a78d6", "full": "#eb6834", "ref": "#8a8985", "ink": "#0b0b0b",
+       "ink2": "#52514e", "grid": "#e4e3df", "bg": "#ffffff"}
+plt.rcParams.update({
+    "figure.facecolor": COL["bg"], "axes.facecolor": COL["bg"], "axes.edgecolor": COL["grid"],
+    "axes.labelcolor": COL["ink2"], "xtick.color": COL["ink2"], "ytick.color": COL["ink2"],
+    "axes.grid": True, "grid.color": COL["grid"], "grid.linewidth": 0.8, "axes.spines.top": False,
+    "axes.spines.right": False, "axes.titlesize": 10, "axes.titleweight": "bold", "axes.titlecolor": COL["ink"],
+    "legend.frameon": False, "lines.linewidth": 2, "font.size": 8.5})
+SEQ = LinearSegmentedColormap.from_list("seq", ["#f2f1ee", "#9cc3ef", "#2a78d6", "#123f75"])
+DIV = LinearSegmentedColormap.from_list("div", ["#2a78d6", "#f2f1ee", "#eb6834"])
+
+DESCRIPTIONS = {
+    "num_bikes_available": ("current state", "Bikes available now (classic + e-bike)"),
+    "num_ebikes_available": ("current state", "E-bikes available now"),
+    "num_docks_available": ("current state", "Open docks now"),
+    "num_bikes_disabled": ("current state", "Broken / disabled bikes in docks"),
+    "num_docks_disabled": ("current state", "Disabled docks"),
+    "capacity": ("station", "Total docks at the station"),
+    "fill_ratio": ("current state", "bikes / (bikes + open docks); 0 = empty, 1 = full"),
+    "is_empty_now": ("current state", "1 if no bikes now"),
+    "is_full_now": ("current state", "1 if no open docks now"),
+    "ebike_share": ("current state", "Share of available bikes that are e-bikes"),
+    "report_age_min": ("freshness", "Minutes since the station last reported"),
+    "d_bikes_15": ("momentum", "Change in bikes over the last 15 min"),
+    "d_docks_15": ("momentum", "Change in open docks over the last 15 min"),
+    "d_bikes_30": ("momentum", "Change in bikes over the last 30 min"),
+    "d_docks_30": ("momentum", "Change in open docks over the last 30 min"),
+    "d_bikes_60": ("momentum", "Change in bikes over the last 60 min"),
+    "d_docks_60": ("momentum", "Change in open docks over the last 60 min"),
+    "hour_local": ("time", "Hour of day, New York (0-23)"),
+    "dow_local": ("time", "Day of week, 1 = Sunday ... 7 = Saturday"),
+    "is_weekend": ("time", "1 on Saturday or Sunday"),
+    "tod_sin": ("time", "Time of day, cyclic encoding (sin)"),
+    "tod_cos": ("time", "Time of day, cyclic encoding (cos)"),
+    "dow_sin": ("time", "Day of week, cyclic encoding (sin)"),
+    "dow_cos": ("time", "Day of week, cyclic encoding (cos)"),
+}
+FEATURES = [c for c in DESCRIPTIONS if c in df.columns]
+TARGETS = {"empty": "empty_label", "full": "full_label"}
+NOW = {"empty": "is_empty_now", "full": "is_full_now"}
+DAY = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+rates = {t: df[y].mean() for t, y in TARGETS.items()}
+now_rates = {t: df[NOW[t]].mean() for t in TARGETS}
+pct = lambda x: f"{100 * x:.1f}%"
+hr = lambda h: f"{int(h) % 12 or 12} {'AM' if int(h) < 12 else 'PM'}"
+say = lambda text: display(Markdown(text))
+```
+
+## Introduction
+
+This report explores the data behind a model that predicts, for every Citi Bike station, whether it will be **empty** (no bikes) or **full** (no open docks) **15 minutes from now**.
+
+Each row describes one station at one 15-minute time point *t*. The **features** describe the station at *t*, using only information available at that moment: how many bikes and docks it has, how that has been changing, and the time of day. The **targets** record what the station actually showed at *t* + 15 minutes. They are observed outcomes, not predictions, so we can measure directly how each feature relates to them.
+
+```{python}
+say(f"**Data:** {len(df):,} rows from {df.station_id.nunique():,} stations, "
+    f"{df.prediction_time_utc.min():%B %d} to {df.prediction_time_utc.max():%B %d, %Y}. "
+    f"This is a fixed sample of {df['sample_fraction'].iloc[0]:.0%} of the "
+    f"{int(df['train_rows_total'].iloc[0]):,} training rows, drawn by whole station-days so that every station, "
+    f"hour and weekday is represented. Only the training period is used, so nothing here influences the "
+    f"validation or test results.")
+```
+
+## 1 · The variables
+
+**What this shows:** every variable in the dataset, what it means, and its basic statistics.
+**Why it matters:** it is the reference for the rest of the report and shows whether any variable has missing values or unusual ranges that need handling.
+
+```{python}
+#| label: tbl-dictionary
+#| tbl-cap: "Variables, meaning and summary statistics (training sample)."
+rows = []
+for c in FEATURES:
+    s = df[c].astype(float)
+    group, desc = DESCRIPTIONS[c]
+    rows.append({"Variable": c, "Group": group, "Meaning": desc, "Missing %": round(100 * s.isna().mean(), 1),
+                 "Mean": round(s.mean(), 2), "Median": round(s.median(), 2), "Min": round(s.min(), 2), "Max": round(s.max(), 2)})
+for t, y in TARGETS.items():
+    rows.append({"Variable": y, "Group": "target", "Meaning": f"1 if the station is {t} at t + 15 min (observed)",
+                 "Missing %": 0.0, "Mean": round(df[y].mean(), 3), "Median": df[y].median(), "Min": 0, "Max": 1})
+dictionary = pd.DataFrame(rows)
+display(dictionary.style.hide(axis="index"))
+```
+
+```{python}
+miss = dictionary[dictionary["Missing %"] > 0].sort_values("Missing %", ascending=False)
+groups = dictionary[dictionary.Group != "target"].Group.value_counts()
+txt = (f"**Summary:** {len(FEATURES)} features in {len(groups)} groups "
+       f"({', '.join(f'{n} {g}' for g, n in groups.items())}) and two targets.")
+if len(miss):
+    txt += (f" Missing values appear only in {', '.join(miss.Variable.head(6))}"
+            f" (up to {miss['Missing %'].max():.1f}%). These are the change-over-time features, which are blank at the start of "
+            f"a station's history or after a data gap, because there is no earlier snapshot to compare with. "
+            f"The gradient-boosting model handles these blanks natively.")
+else:
+    txt += " No feature has missing values."
+say(txt)
+```
+
+## 2 · How often stations are empty or full
+
+**What this shows:** how common each outcome is, and how that changes by hour, weekday and station.
+**Why it matters:** if an outcome is rare, a model that always says "fine" looks accurate while being useless. That decides which metrics are fair. Patterns by time and station show which features should matter.
+**Measured:** the share of station-times that are empty or full 15 minutes later.
+
+```{python}
+say(f"**Overall:** stations are **empty {pct(rates['empty'])}** and **full {pct(rates['full'])}** of the time at t + 15. "
+    f"Always predicting \"not empty\" would already be {1 - rates['empty']:.0%} accurate, which is why the project measures "
+    f"PR-AUC (how well rare events are ranked) and Brier score (how good the probabilities are) instead of accuracy.")
+```
+
+```{python}
+#| label: fig-hour-weekday
+#| fig-cap: "Share of station-times empty (left) or full (right) at t + 15, by weekday and hour (New York time)."
+by_hd = df.groupby(["dow_local", "hour_local"])[list(TARGETS.values())].mean().reset_index()
+fig, axes = plt.subplots(1, 2, figsize=(12, 3.6))
+for ax, (t, y) in zip(axes, TARGETS.items()):
+    m = by_hd.pivot(index="dow_local", columns="hour_local", values=y).reindex(index=range(1, 8), columns=range(24))
+    im = ax.imshow(m.values * 100, aspect="auto", cmap=SEQ)
+    ax.set_yticks(range(7), [d[:3] for d in DAY]); ax.set_xticks(range(0, 24, 3)); ax.grid(False)
+    ax.set_xlabel("Hour of day (New York)"); ax.set_title(f"% {t} at t+15")
+    fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02, label="%")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+parts = []
+for t, y in TARGETS.items():
+    by_h = df.groupby("hour_local")[y].mean()
+    wk = df.groupby("is_weekend")[y].mean()
+    peak = by_hd.loc[by_hd[y].idxmax()]
+    parts.append(f"**{t.title()}** peaks around **{hr(by_h.idxmax())}** ({pct(by_h.max())}) and is lowest around "
+                 f"{hr(by_h.idxmin())} ({pct(by_h.min())}); the single highest cell is {DAY[int(peak.dow_local) - 1]} at "
+                 f"{hr(peak.hour_local)} ({pct(peak[y])}). Weekdays average {pct(wk.get(0, np.nan))} vs weekends {pct(wk.get(1, np.nan))}.")
+say("**Summary:** " + " ".join(parts) +
+    " Time of day and weekday therefore carry real signal, which is why they are model features. "
+    "**Nuance:** the darkest cells are averages over many stations; a citywide peak can come from a minority of stations, "
+    "which the next chart checks.")
+```
+
+```{python}
+#| label: fig-concentration
+#| fig-cap: "Stations ranked by how often they are empty or full. A steep curve means a few stations account for most events."
+by_station = df.groupby("station_id").agg(empty_rate=("empty_label", "mean"), full_rate=("full_label", "mean"),
+                                          stratum=("selection_stratum", "first")).reset_index()
+top_share = {}
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.4))
+for ax, t in zip(axes, TARGETS):
+    v = np.sort(by_station[f"{t}_rate"].to_numpy())[::-1] * 100
+    ax.plot(np.arange(1, len(v) + 1) / len(v) * 100, v, color=COL[t])
+    top_share[t] = by_station[f"{t}_rate"].nlargest(max(1, len(v) // 10)).sum() / max(by_station[f"{t}_rate"].sum(), 1e-12)
+    ax.set_xlabel("Stations, ranked (% of stations)"); ax.set_ylabel(f"% of time {t}")
+    ax.set_title(f"{t.title()}: top 10% of stations hold {top_share[t]:.0%} of events")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+never = {t: (by_station[f"{t}_rate"] == 0).mean() for t in TARGETS}
+say(f"**Summary:** events are concentrated. The 10% of stations that are empty most often account for "
+    f"**{top_share['empty']:.0%}** of all empty time, and the top 10% for full account for **{top_share['full']:.0%}** of full time. "
+    f"{pct(never['empty'])} of stations were never empty and {pct(never['full'])} never full in this sample. "
+    f"The median station is empty {pct(by_station.empty_rate.median())} and full {pct(by_station.full_rate.median())} of the time. "
+    f"**Nuance:** this is why the model uses each station's own habits (station × hour priors) and why results are reported "
+    f"separately for low-, mid- and high-event stations.")
+```
+
+```{python}
+#| label: tbl-stratum
+#| tbl-cap: "Event rates by station group."
+tbl = (by_station.groupby("stratum")[["empty_rate", "full_rate"]].agg(["count", "mean", "median"]))
+tbl.columns = [f"{a.replace('_rate', '')} {b}" for a, b in tbl.columns]
+tbl = tbl.drop(columns=["full count"]).rename(columns={"empty count": "stations"})
+for c in tbl.columns:
+    if c != "stations":
+        tbl[c] = (100 * tbl[c]).round(2).astype(str) + "%"
+display(tbl)
+```
+
+## 3 · How each feature relates to the target
+
+**What this shows:** for each feature, the share of rows that are empty (blue) or full (orange) 15 minutes later, across the feature's range (ten equal-sized groups for continuous features, actual values for discrete ones). Dotted lines are the overall rates.
+**Why it matters:** this is the most direct view of which features carry signal. A **flat line** means the feature says little on its own; a **steep or U-shaped line** means it carries strong signal.
+**Measured:** empty and full rates at t + 15 within each group of the feature.
+
+```{python}
+#| label: fig-feature-vs-target
+#| fig-cap: "Empty / full rate at t + 15 across each feature's range."
+#| fig-height: 13
+def rate_curve(d, col, max_levels=24):
+    x = d[col]
+    key = x if x.nunique() <= max_levels else pd.qcut(x.rank(method="first"), 10, labels=False)
+    g = d.assign(_k=key).dropna(subset=["_k"]).groupby("_k")
+    out = g.agg(x_mid=(col, "median"), rows=(col, "size"),
+                empty_rate=("empty_label", "mean"), full_rate=("full_label", "mean")).reset_index(drop=True)
+    out["feature"] = col
+    return out
+
+PLOT_FEATURES = [c for c in FEATURES if c not in ("tod_sin", "tod_cos", "dow_sin", "dow_cos")]
+curves = pd.concat([rate_curve(df, c) for c in PLOT_FEATURES], ignore_index=True)
+ncol = 4; nrow = int(np.ceil(len(PLOT_FEATURES) / ncol))
+fig, axes = plt.subplots(nrow, ncol, figsize=(13, 2.6 * nrow), squeeze=False)
+for ax, c in zip(axes.flat, PLOT_FEATURES):
+    d = curves[curves.feature == c]
+    for t in TARGETS:
+        ax.plot(d.x_mid, d[f"{t}_rate"] * 100, marker="o", ms=3, color=COL[t], label=t.title())
+        ax.axhline(rates[t] * 100, color=COL[t], lw=1, ls=":", alpha=0.6)
+    ax.set_title(c); ax.set_ylabel("% at t+15")
+for ax in list(axes.flat)[len(PLOT_FEATURES):]:
+    ax.set_visible(False)
+axes.flat[0].legend(loc="upper right")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+spread = (curves.groupby("feature").agg(empty=("empty_rate", lambda s: s.max() - s.min()),
+                                        full=("full_rate", lambda s: s.max() - s.min())))
+lines = []
+for t in TARGETS:
+    top = spread[t].sort_values(ascending=False)
+    flat = top[top < 0.25 * rates[t]].index.tolist()
+    lines.append(f"For **{t}**, the steepest features are {', '.join(f'`{f}` ({pct(v)})' for f, v in top.head(4).items())} "
+                 f"(the gap between their lowest and highest group). "
+                 + (f"Nearly flat: {', '.join(f'`{f}`' for f in flat[:5])}." if flat else ""))
+say("**Summary:** " + " ".join(lines) +
+    " Current-state features (bikes, docks, fill ratio, empty/full now) dominate, which matches the strength of the "
+    "persistence baseline: a station that is empty now is very likely to be empty in 15 minutes. "
+    "**Nuance:** a flat line does not prove a feature is useless; it can still help in combination with others "
+    "(for example, recent momentum matters most for stations that are close to empty but not there yet). Section 4 checks that.")
+```
+
+## 4 · Which features predict the target on their own?
+
+**What this shows:** each feature used alone as a score, judged two ways.
+**Why it matters:** it ranks features by predictive strength and separates two very different jobs: knowing a station is *already* empty (easy) and warning that a station is *about to become* empty (hard; these are called **onsets**).
+**Measured:**
+
+- **PR-AUC lift:** the feature's PR-AUC divided by the event rate. 1 means no better than chance; higher is better.
+- **Mutual information:** how much the feature reduces uncertainty about the outcome, for any shape of relationship.
+- Both for **all rows** and for **onset rows** (station not empty/full now), where persistence has no skill.
+
+```{python}
+Xf = df[FEATURES].astype(float)
+Xf = Xf.fillna(Xf.median())
+discrete = np.array([df[c].nunique() <= 24 for c in FEATURES])
+mi_idx = np.random.default_rng(SEED).choice(len(df), size=min(MI_ROWS, len(df)), replace=False)
+
+def univariate(mask, y, subset, target):
+    yy, XX = y[mask], Xf[mask]
+    rate = yy.mean(); out = []
+    for c in FEATURES:
+        x = XX[c].to_numpy()
+        if yy.sum() == 0 or np.nanstd(x) == 0:
+            ap, sign = np.nan, 0
+        else:
+            a, b = average_precision_score(yy, x), average_precision_score(yy, -x)
+            ap, sign = (a, 1) if a >= b else (b, -1)
+        out.append({"target": target, "subset": subset, "feature": c, "event_rate": rate, "pr_auc": ap,
+                    "pr_auc_lift": ap / rate if rate else np.nan, "direction": "+" if sign > 0 else "-"})
+    res = pd.DataFrame(out)
+    idx = np.intersect1d(np.flatnonzero(mask), mi_idx)
+    res["mutual_info"] = (mutual_info_classif(Xf.iloc[idx], y[idx], discrete_features=discrete, random_state=SEED)
+                          if len(idx) and y[idx].sum() > 0 else np.nan)
+    return res
+
+uni = []
+for t, ycol in TARGETS.items():
+    y = df[ycol].to_numpy()
+    now_flag = df[NOW[t]].to_numpy()
+    uni += [univariate(np.ones(len(df), bool), y, "all", t), univariate(now_flag == 0, y, "onset", t)]
+uni = pd.concat(uni, ignore_index=True)
+```
+
+```{python}
+#| label: fig-univariate
+#| fig-cap: "Each feature used alone: PR-AUC divided by the event rate (dashed line = no skill)."
+#| fig-height: 5.5
+order = uni.groupby("feature")["pr_auc_lift"].mean().fillna(0).sort_values().index.tolist()
+fig, axes = plt.subplots(1, 4, figsize=(15, 5.4), sharey=True)
+for ax, (t, sub) in zip(axes, [(t, s) for t in TARGETS for s in ("all", "onset")]):
+    d = uni[(uni.target == t) & (uni.subset == sub)].set_index("feature").reindex(order)
+    ax.barh(range(len(order)), d.pr_auc_lift, color=COL[t], height=0.65)
+    ax.axvline(1, color=COL["ref"], ls="--", lw=1.2)
+    ax.set_yticks(range(len(order)), order)
+    ax.set_title(f"{t.title()} · {'all rows' if sub == 'all' else 'onset (not ' + t + ' now)'}")
+    ax.set_xlabel("PR-AUC ÷ event rate")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+lines = []
+for t in TARGETS:
+    a = uni[(uni.target == t) & (uni.subset == "all")].sort_values("pr_auc_lift", ascending=False)
+    o = uni[(uni.target == t) & (uni.subset == "onset")].sort_values("pr_auc_lift", ascending=False)
+    lines.append(f"For **{t}**, the strongest single features on all rows are "
+                 f"{', '.join(f'`{r.feature}` ({r.pr_auc_lift:.1f}×)' for r in a.head(3).itertuples())}; "
+                 f"on onset rows they are {', '.join(f'`{r.feature}` ({r.pr_auc_lift:.1f}×)' for r in o.dropna(subset=['pr_auc_lift']).head(3).itertuples())}, "
+                 f"with an onset rate of only {pct(o.event_rate.iloc[0])}.")
+say("**Summary:** " + " ".join(lines) +
+    " On all rows, \"is it empty/full now\" wins easily. On onset rows those flags carry no information (they are always 0), "
+    "so the ranking shifts toward how close the station is to the edge (bikes or docks left, fill ratio) and recent momentum. "
+    "**Nuance:** lift numbers on onset rows are much smaller in absolute terms because onsets are so rare; this is the part of "
+    "the problem where the model has to add value over persistence.")
+```
+
+## 5 · Which features repeat each other?
+
+**What this shows:** how strongly each pair of features moves together (Spearman rank correlation), with related features clustered side by side, and a tree that joins features in order of similarity.
+**Why it matters:** two features that carry the same information make a model slower and harder to explain without making it better. Highly correlated pairs are candidates to drop one of the two.
+**Measured:** Spearman ρ from −1 to 1; |ρ| ≥ 0.90 is treated as a near-duplicate.
+
+```{python}
+#| label: fig-correlation
+#| fig-cap: "Feature correlation (Spearman, clustered). Cells with |ρ| ≥ 0.5 are labelled."
+#| fig-height: 8.5
+corr_feats = [c for c in FEATURES if Xf[c].std() > 0]
+rho = Xf[corr_feats].corr(method="spearman")
+dist = np.clip(1 - rho.abs().to_numpy(), 0, None); np.fill_diagonal(dist, 0)
+Z = linkage(squareform(dist, checks=False), method="average")
+ordered = [corr_feats[i] for i in leaves_list(Z)]
+rho_o = rho.loc[ordered, ordered]
+fig, ax = plt.subplots(figsize=(10, 8.5))
+im = ax.imshow(rho_o.values, cmap=DIV, vmin=-1, vmax=1)
+ax.set_xticks(range(len(ordered)), ordered, rotation=90); ax.set_yticks(range(len(ordered)), ordered); ax.grid(False)
+for i in range(len(ordered)):
+    for j in range(len(ordered)):
+        v = rho_o.values[i, j]
+        if i != j and abs(v) >= 0.5:
+            ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=6.5, color=COL["ink"])
+fig.colorbar(im, ax=ax, fraction=0.035, pad=0.02, label="Spearman ρ")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: fig-dendrogram
+#| fig-cap: "Feature clusters. Branches joined below the dashed line are near-duplicates (|ρ| ≥ 0.90)."
+fig, ax = plt.subplots(figsize=(10, 3.6))
+dendrogram(Z, labels=corr_feats, ax=ax, leaf_rotation=90, color_threshold=1 - REDUNDANT_RHO,
+           above_threshold_color=COL["ref"])
+ax.axhline(1 - REDUNDANT_RHO, color=COL["full"], ls="--", lw=1.2)
+ax.set_ylabel("1 − |ρ|")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+pairs = pd.DataFrame([{"feature_a": a, "feature_b": b, "rho": rho.loc[a, b]}
+                      for i, a in enumerate(corr_feats) for b in corr_feats[i + 1:]])
+pairs["abs"] = pairs.rho.abs()
+dup = pairs[pairs["abs"] >= REDUNDANT_RHO].sort_values("abs", ascending=False)
+if len(dup):
+    say(f"**Summary:** {len(dup)} feature pairs are near-duplicates (|ρ| ≥ {REDUNDANT_RHO}): "
+        + "; ".join(f"`{r.feature_a}` and `{r.feature_b}` (ρ = {r.rho:.2f})" for r in dup.head(8).itertuples()) + ". "
+        "Bike and dock changes mirror each other because when a bike leaves, a dock opens, so their correlation is close to −1. "
+        "**Nuance:** correlation measures redundancy, not usefulness. Tree models can still use two correlated features, "
+        "and the pair can differ exactly where it matters (for example, when docks are out of service). "
+        "Dropping a feature is therefore tested by retraining without it (notebook 11), not decided from this chart alone.")
+else:
+    say(f"**Summary:** no feature pair reaches |ρ| ≥ {REDUNDANT_RHO}; the strongest pair is "
+        f"`{pairs.loc[pairs['abs'].idxmax(), 'feature_a']}` and `{pairs.loc[pairs['abs'].idxmax(), 'feature_b']}` "
+        f"(ρ = {pairs.loc[pairs['abs'].idxmax(), 'rho']:.2f}).")
+```
+
+## 6 · What happens just before a station runs empty or full?
+
+**What this shows:** among stations that are *not* empty (or full) now, the distribution of key features for those that become empty (full) within 15 minutes (coloured outline) versus those that do not (grey).
+**Why it matters:** these onsets are the events persistence can never predict and the main reason to build a model. If the two distributions separate, the features can give early warning.
+**Measured:** density of each feature for onset vs no-onset rows, and their medians.
+
+```{python}
+#| label: fig-onset
+#| fig-cap: "Distributions just before an onset (colour) versus no onset (grey), among stations not empty/full now."
+ONSET_FEATURES = {"empty": ["num_bikes_available", "fill_ratio", "d_bikes_15", "d_bikes_60"],
+                  "full": ["num_docks_available", "fill_ratio", "d_docks_15", "d_docks_60"]}
+fig, axes = plt.subplots(2, 4, figsize=(14, 5.6))
+onset_rows = []
+for r, t in enumerate(TARGETS):
+    sub = df[df[NOW[t]] == 0]
+    for ax, c in zip(axes[r], ONSET_FEATURES[t]):
+        a, b = sub.loc[sub[TARGETS[t]] == 1, c].dropna(), sub.loc[sub[TARGETS[t]] == 0, c].dropna()
+        lo, hi = np.nanpercentile(sub[c], [1, 99])
+        bins = np.linspace(lo, hi, 40) if hi > lo else 10
+        ax.hist(b, bins=bins, density=True, color=COL["ref"], alpha=0.45, label=f"stays not {t}")
+        ax.hist(a, bins=bins, density=True, histtype="step", lw=2, color=COL[t], label=f"becomes {t}")
+        ax.set_title(f"{t.title()} onset · {c}"); ax.set_yticks([])
+        onset_rows.append({"target": t, "feature": c, "before onset": a.median(), "no onset": b.median(), "onsets": len(a)})
+    axes[r, 0].legend(loc="upper right")
+fig.tight_layout(); plt.show()
+```
+
+```{python}
+om = pd.DataFrame(onset_rows)
+g = lambda t, f, k: om[(om.target == t) & (om.feature == f)][k].iloc[0]
+say(f"**Summary:** just before a station runs empty, it typically has **{g('empty', 'num_bikes_available', 'before onset'):.0f} bikes** "
+    f"left (median) versus {g('empty', 'num_bikes_available', 'no onset'):.0f} for stations that stay fine, and its bikes changed by "
+    f"{g('empty', 'd_bikes_60', 'before onset'):+.0f} over the previous hour (versus {g('empty', 'd_bikes_60', 'no onset'):+.0f}). "
+    f"Just before a station fills, it typically has **{g('full', 'num_docks_available', 'before onset'):.0f} open docks** left "
+    f"(versus {g('full', 'num_docks_available', 'no onset'):.0f}). "
+    f"Onsets in this sample: {int(g('empty', 'num_bikes_available', 'onsets')):,} empty, {int(g('full', 'num_docks_available', 'onsets')):,} full. "
+    "**Nuance:** the distributions overlap heavily. Many stations sit at one or two bikes for a long time without emptying, "
+    "so even a good model can only flag a share of onsets at useful precision; that is why onset recall is reported separately.")
+```
+
+## 7 · Feature-selection candidates
+
+**What this shows:** one table combining sections 4 and 5, with a suggestion for each feature.
+**Why it matters:** it is the shortlist of feature changes to test in `11_model_comparison`.
+**Rules:** *drop candidate* = near-duplicate (|ρ| ≥ 0.90) of a feature with stronger onset signal; *weak alone* = lift below 1.1 for both targets on all rows and on onset rows; otherwise *keep*. These are suggestions, confirmed or rejected by retraining without each feature.
+
+```{python}
+#| label: tbl-selection
+#| tbl-cap: "Feature-selection candidates."
+piv = lambda sub, val, pre: (uni[uni.subset == sub].pivot(index="feature", columns="target", values=val)
+                             .rename(columns=lambda t: f"{pre}_{t}"))
+summary = piv("all", "pr_auc_lift", "all_lift").join(piv("onset", "pr_auc_lift", "onset_lift"))
+summary["onset_lift_max"] = summary[["onset_lift_empty", "onset_lift_full"]].max(axis=1)
+summary["lift_max"] = summary[["all_lift_empty", "all_lift_full", "onset_lift_empty", "onset_lift_full"]].max(axis=1)
+partner, partner_rho, suggestion = {}, {}, {}
+for f in summary.index:
+    if f not in rho.index:
+        partner[f], partner_rho[f], suggestion[f] = "", np.nan, "constant: drop"
+        continue
+    r = rho.loc[f].drop(f).abs(); p = r.idxmax()
+    partner[f], partner_rho[f] = p, float(rho.loc[f, p])
+    if r.max() >= REDUNDANT_RHO and summary.loc[p, "onset_lift_max"] > summary.loc[f, "onset_lift_max"]:
+        suggestion[f] = f"drop candidate (repeats {p})"
+    elif summary.loc[f, "lift_max"] < 1.1:
+        suggestion[f] = "weak alone: test removal"
+    else:
+        suggestion[f] = "keep"
+out = pd.DataFrame({"Feature": summary.index, "Group": [DESCRIPTIONS[f][0] for f in summary.index],
+                    "Suggestion": [suggestion[f] for f in summary.index],
+                    "Most similar to": [partner[f] for f in summary.index],
+                    "ρ": [round(partner_rho[f], 2) for f in summary.index],
+                    "Lift empty (all / onset)": [f"{summary.loc[f, 'all_lift_empty']:.1f} / {summary.loc[f, 'onset_lift_empty']:.1f}" for f in summary.index],
+                    "Lift full (all / onset)": [f"{summary.loc[f, 'all_lift_full']:.1f} / {summary.loc[f, 'onset_lift_full']:.1f}" for f in summary.index]})
+out = out.assign(_o=summary["lift_max"].to_numpy()).sort_values("_o", ascending=False).drop(columns="_o")
+display(out.style.hide(axis="index"))
+```
+
+```{python}
+cnt = out.Suggestion.str.split(" ").str[0].value_counts()
+drops = out[out.Suggestion.str.startswith("drop")].Feature.tolist()
+weak = out[out.Suggestion.str.startswith("weak")].Feature.tolist()
+say(f"**Summary:** {cnt.get('keep', 0)} features look worth keeping"
+    + (f"; {len(drops)} are drop candidates because they repeat a stronger feature ({', '.join(f'`{f}`' for f in drops)})" if drops else "")
+    + (f"; {len(weak)} are weak on their own ({', '.join(f'`{f}`' for f in weak)})" if weak else "") + ".")
+```
+
+## Takeaways for modelling
+
+```{python}
+best_onset = {t: uni[(uni.target == t) & (uni.subset == "onset")].sort_values("pr_auc_lift", ascending=False).feature.iloc[0] for t in TARGETS}
+say(f"1. **The outcomes are rare** (empty {pct(rates['empty'])}, full {pct(rates['full'])}), so the model is judged on PR-AUC "
+    "and Brier score, not accuracy.\n"
+    "2. **The current state is the strongest signal**, which is why persistence is a hard baseline; the model's value is in the "
+    f"onsets, where the best single warning signs are `{best_onset['empty']}` (empty) and `{best_onset['full']}` (full).\n"
+    "3. **Time of day, weekday and station habits matter**, and events are concentrated in a minority of stations, which supports "
+    "station × hour priors and reporting results by station group.\n"
+    f"4. **Some features repeat each other**{' (' + str(len(dup)) + ' near-duplicate pairs)' if len(dup) else ''}. "
+    "Removing them is tested in `11_model_comparison` by retraining without them and comparing with confidence intervals.")
+```
