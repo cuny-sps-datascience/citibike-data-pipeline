@@ -1,0 +1,25 @@
+resources:
+  jobs:
+    team6_reporting_setup:
+      name: DATA622 Team 6 reporting setup
+      description: Create the class-workspace forecast outcome and operations views. Run once after the first forecast table exists.
+      max_concurrent_runs: 1
+      queue:
+        enabled: false
+      environments:
+        - environment_key: team6
+          spec:
+            environment_version: "4"
+      tasks:
+        - task_key: initialize_reporting
+          environment_key: team6
+          timeout_seconds: 900
+          max_retries: 0
+          disable_auto_optimization: true
+          notebook_task:
+            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/production-scheduled-feed/mvp/databricks/publish_production_reporting
+            source: WORKSPACE
+            base_parameters:
+              job_id: "245731437067634"
+              workspace_id: "1299131023275469"
+              schedule_start_utc: ""

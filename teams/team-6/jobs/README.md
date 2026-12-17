@@ -11,6 +11,13 @@ staged a verified November archive and prepared the October evaluation panel.
 The training task is gated by `training_ready`; a missing release does not turn
 into a zero or launch a partial evaluation.
 
+`reporting_setup.yml` is a manual, one-time initialization of the outcome and
+operations views after the hourly forecast table exists. It uses the class
+hourly job and workspace IDs. Leave `schedule_start_utc` blank while the hourly
+job is paused; this keeps the operations view from reporting fictitious due
+hours. If the hourly schedule is enabled later, set it to the first active
+`:10 UTC` trigger and rerun the setup job.
+
 Before creating the jobs, upload the prepared panel, station map, October seed,
 and hourly model bundle to the paths in the job parameters. From the repository
 root, the prepared assets are under the ignored `.local` directory:
