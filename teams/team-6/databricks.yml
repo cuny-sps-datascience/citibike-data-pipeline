@@ -1,0 +1,10 @@
+bundle:
+  name: team6-class-workspace
+
+include:
+  - jobs/*.yml
+
+targets:
+  class:
+    default: true
+    mode: production
