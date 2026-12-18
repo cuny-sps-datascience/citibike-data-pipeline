@@ -6,6 +6,10 @@ resources:
       max_concurrent_runs: 1
       queue:
         enabled: false
+      git_source:
+        git_url: https://github.com/cuny-sps-datascience/citibike-data-pipeline
+        git_provider: gitHub
+        git_branch: team-6
       environments:
         - environment_key: team6
           spec:
@@ -17,9 +21,10 @@ resources:
           max_retries: 0
           disable_auto_optimization: true
           notebook_task:
-            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/production-scheduled-feed/mvp/databricks/publish_production_reporting
-            source: WORKSPACE
+            notebook_path: teams/team-6/mvp/databricks/publish_production_reporting
+            source: GIT
             base_parameters:
-              job_id: "245731437067634"
-              workspace_id: "1299131023275469"
+              job_id: ""
+              hourly_job_name: DATA622 Team 6 hourly station demand
+              workspace_id: "{{workspace.id}}"
               schedule_start_utc: ""

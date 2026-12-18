@@ -10,6 +10,10 @@ resources:
         quartz_cron_expression: 0 10 * * * ?
         timezone_id: UTC
         pause_status: PAUSED
+      git_source:
+        git_url: https://github.com/cuny-sps-datascience/citibike-data-pipeline
+        git_provider: gitHub
+        git_branch: team-6
       environments:
         - environment_key: team6
           spec:
@@ -22,8 +26,8 @@ resources:
           retry_on_timeout: false
           disable_auto_optimization: true
           notebook_task:
-            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/production-scheduled-feed/mvp/databricks/score_station_demand
-            source: WORKSPACE
+            notebook_path: teams/team-6/mvp/databricks/score_station_demand
+            source: GIT
             base_parameters:
               release_id: team6-station-demand-20261203
               model_dir: /Volumes/citibike_project/team_6/exports/team6_next_hour/expansion-sept-20261203/models/20261203T123817094397Z/lightgbm

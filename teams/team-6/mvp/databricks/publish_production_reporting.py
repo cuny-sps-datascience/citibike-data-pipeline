@@ -9,12 +9,21 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-dbutils.widgets.text("job_id", "", "Hourly scoring job ID")
+dbutils.widgets.text("job_id", "", "Hourly scoring job ID; blank looks it up by name")
+dbutils.widgets.text("hourly_job_name", "DATA622 Team 6 hourly station demand", "Hourly scoring job name")
 dbutils.widgets.text("workspace_id", "", "Databricks workspace ID")
 dbutils.widgets.text("schedule_start_utc", "", "First active :10 UTC trigger; leave blank while schedule is paused")
 release = json.loads(Path("release.json").read_text())
 job_id = dbutils.widgets.get("job_id").strip()
 workspace_id = dbutils.widgets.get("workspace_id").strip()
+if not job_id:
+    from databricks.sdk import WorkspaceClient
+
+    job_name = dbutils.widgets.get("hourly_job_name").strip()
+    matches = [job.job_id for job in WorkspaceClient().jobs.list(name=job_name)]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one job named {job_name!r}, found {len(matches)}; set job_id instead.")
+    job_id = str(matches[0])
 if not job_id.isdigit() or not workspace_id.isdigit():
     raise ValueError("Set job_id and workspace_id to the class workspace's numeric IDs.")
 schedule_start = dbutils.widgets.get("schedule_start_utc").strip()

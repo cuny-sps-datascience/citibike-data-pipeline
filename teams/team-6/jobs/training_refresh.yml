@@ -6,6 +6,10 @@ resources:
       max_concurrent_runs: 1
       queue:
         enabled: false
+      git_source:
+        git_url: https://github.com/cuny-sps-datascience/citibike-data-pipeline
+        git_provider: gitHub
+        git_branch: team-6
       environments:
         - environment_key: release_check
           spec:
@@ -23,8 +27,8 @@ resources:
           disable_auto_optimization: true
           timeout_seconds: 1200
           notebook_task:
-            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/weekly-refresh-20261204/mvp/databricks/check_weekly_release
-            source: WORKSPACE
+            notebook_path: teams/team-6/mvp/databricks/check_weekly_release
+            source: GIT
             base_parameters:
               prepared_panel_dir: /Volumes/citibike_project/team_6/inputs/team6_next_hour/expansion-april-october-20261203
               input_root: /Volumes/citibike_project/team_6/inputs/team6_next_hour/weekly-refresh-20261204
@@ -47,8 +51,8 @@ resources:
           disable_auto_optimization: true
           timeout_seconds: 1200
           notebook_task:
-            notebook_path: /Users/randy.howk60@stu-mail.sps.cuny.edu/DATA622_Team6_NextHour/weekly-refresh-20261204/mvp/databricks/train_release_aware
-            source: WORKSPACE
+            notebook_path: teams/team-6/mvp/databricks/train_release_aware
+            source: GIT
             base_parameters:
               prepared_panel_dir: "{{tasks.check_sources.values.prepared_panel_dir}}"
               artifact_root: "{{tasks.check_sources.values.candidate_artifact_root}}"

@@ -12,8 +12,9 @@ The training task is gated by `training_ready`; a missing release does not turn
 into a zero or launch a partial evaluation.
 
 `reporting_setup.yml` is a manual, one-time initialization of the outcome and
-operations views after the hourly forecast table exists. It uses the class
-hourly job and workspace IDs. Leave `schedule_start_utc` blank while the hourly
+operations views after the hourly forecast table exists. The workspace ID comes
+from `{{workspace.id}}`. With `job_id` blank, the notebook looks up the hourly job
+by `hourly_job_name` and stops unless exactly one job has that name. Leave `schedule_start_utc` blank while the hourly
 job is paused; this keeps the operations view from reporting fictitious due
 hours. If the hourly schedule is enabled later, set it to the first active
 `:10 UTC` trigger and rerun the setup job.
@@ -31,9 +32,10 @@ databricks fs cp -r teams/team-6/.local/model-handoff/20261203T123817094397Z-lig
   dbfs:/Volumes/citibike_project/team_6/exports/team6_next_hour/expansion-sept-20261203/models/20261203T123817094397Z/lightgbm -p CLASS622
 ```
 
-Keep training outputs under the `exports` volume. The YAML notebook paths identify
-the workspace copies of the notebooks; update those paths if the class workspace
-stores them in a different folder.
+Keep training outputs under the `exports` volume. Like Team 3's jobs, these run
+the notebooks from Git (`git_source`, branch `team-6`, paths under
+`teams/team-6/mvp/databricks/`), so they do not depend on anyone's workspace
+folder. Change `git_branch` to `main` for the jobs that run from `main`.
 
 The trainer reports the matched October metrics in MLflow and the notebook
 output. Compare those metrics with the documented baseline before changing the
