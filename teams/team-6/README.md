@@ -1,14 +1,18 @@
-# Team 6 Citi Bike weather and subway datasets
+# Team 6 Citi Bike demand forecasting
 
-For the station departure forecast, start with the [Databricks runbook and grading plan](mvp/databricks/README.md). The [local forecast demo](mvp/README.md#station-forecast-web-demo) compares weather scenarios for a selected station and hour.
+For the current next-hour departure forecast, start with the [Databricks runbook and grading plan](mvp/databricks/README.md), the [MVP overview](mvp/README.md), and the [submission documents](mvp/submission/).
+
+The weather and subway handoff documented below is a separate, earlier research track. It prepares weather and subway-alert features for a proposed three-hour station forecast. Those tables are not inputs to the current next-hour MVP, and the subway-feature model remains unfinished.
 
 [Download the five-table dataset ZIP (69.09 MiB)](https://github.com/cuny-sps-datascience/citibike-data-pipeline/releases/download/team-6-weather-subway-2026-10-23/citibike_weather_subway_handoff_20261023T174914038037Z.zip)
 
-We prepared these datasets to test whether forecast weather and recent subway alerts help predict Citi Bike departures in the next three hours. The weather archive stores horizons 1–6, so we can keep the first three for our proposed models without rebuilding the weather data.
+## Archived weather and subway handoff
 
-This is Team 6 work. We reused weather downloads and subway processing from Farhod's ride-demand project, but the Citi Bike station mapping, tables and results stay seperate from that capstone.
+These datasets were prepared to test whether forecast weather and recent subway alerts help predict Citi Bike departures in the next three hours. The weather archive stores horizons 1–6, so the first three can be used without rebuilding the weather data.
 
-The feature tables are saved and their construction checks passed. They have not been joined to the departure labels yet. Station identifier compatibility, target-hour definitions and row preservation still need checking when we build the modelling dataset.
+This is Team 6 work. It reuses weather downloads and subway processing from Farhod's ride-demand project; the Citi Bike station mapping, tables, and results are separate from that capstone.
+
+The feature tables are saved and their construction checks passed. For this earlier study, they have not been joined to departure labels; station identifier compatibility, target-hour definitions, and row preservation still need checking before modeling.
 
 ## Period we will use
 
