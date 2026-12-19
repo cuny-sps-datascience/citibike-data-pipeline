@@ -1,0 +1,97 @@
+---
+title: "From trip history to the next hour"
+subtitle: "A production-oriented forecast of Citi Bike departures at 31 Manhattan stations"
+author: "DATA 622 Team 6"
+date: "December 18, 2026"
+date-format: "MMMM D, YYYY"
+abstract: |
+  Team 6 built a versioned hourly system that estimates recorded trip starts for the next full hour at 31 selected Citi Bike stations. Monthly trip archives provide the count labels, operation evidence limits which hours can be treated as valid observations, and archived weather forecasts let the model use inputs that can also be obtained at scoring time. A LightGBM Poisson model reached a mean absolute error of 2.111 departures per station-hour on a September temporal evaluation of 20,819 rows, slightly below a station/weekday/hour baseline at 2.139; RMSE was effectively tied. A one-time class-workspace scoring run wrote all 31 expected rows for a target hour. The project did not establish four weeks of scheduled production monitoring: the hourly job remained paused and the monthly refresh had not completed in the latest available execution record. The result is a reproducible operational prototype and measured temporal evaluation, with deployment and course-sharing requirements still visible as open work.
+format:
+  pdf:
+    pdf-engine: xelatex
+    documentclass: article
+    papersize: letter
+    geometry: [margin=1in]
+    fontsize: 11pt
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    colorlinks: true
+  html:
+    toc: true
+    number-sections: true
+    embed-resources: true
+---
+
+# Problem definition
+
+Citi Bike station managers need an estimate of how many trip starts to expect at a station in the coming hour. Trip history can answer that question after the fact, but monthly trip files arrive too late to serve as live model inputs. Team 6's final working system estimates the next hour's recorded departures using a pinned model bundle, station-level historical patterns, calendar features and a weather forecast available at scoring time.
+
+The project's scope changed as we tested what could be labeled and supported. Early project explorations considered station shortages, inventory states, subway signals and longer forecast horizons. The delivered class-workspace MVP is intentionally narrower: a one-hour count forecast for a 31-station cohort. A recorded trip is a completed, served ride. It is not a measure of riders who could not find a bike, and a count forecast alone cannot tell us how many bikes should be rebalanced. Likewise, comparisons with weather or time do not establish that a condition caused a change in ridership.
+
+The useful operational question is therefore modest but actionable: for a selected station and target hour, what count of starts is consistent with previously observed station demand and the weather forecast available now? The system writes the expected count together with its target, issue time and model identity so it can later be compared with released observations.
+
+# Data and labels
+
+The primary labels come from Citi Bike's public monthly trip histories, which include ride start time and start-station identifiers ([Citi Bike System Data](https://citibikenyc.com/system-data)). Team 6 filters records to the selected station cohort, converts trip start timestamps to UTC, and aggregates them into station-hour counts. Keeping the target in UTC avoids confusing the repeated local hour when daylight-saving time ends; local calendar fields are derived using New York time.
+
+The model also uses archived weather forecasts from Open-Meteo. The archived forecast product preserves forecast model output and is distinct from a retrospective weather reanalysis ([Open-Meteo Historical Forecast API](https://open-meteo.com/en/docs/historical-forecast-api)). The operational job requests weather for the next target hour. The model uses forecast temperature, precipitation, rain, snowfall and wind speed. A forecast must be for the target hour and recent enough to be considered usable; if it is absent, the scorer falls back to the calendar-only model and records that choice.
+
+Station status and information come from the class Unity Catalog silver tables, `citibike_project.citibike.silver_station_status` and `citibike_project.citibike.silver_station_info`. These feeds describe current station conditions; they do not provide a perfect historical record of every station's operation. The training panel therefore includes separate operation evidence and does not turn every missing count into zero. Only eligible station-hours, for which the label is released and the station is supported as operating, can enter the fit. Ambiguous repeated local hours and unreleased labels stay unknown.
+
+The prepared modeling panel spans April 7 through October 31, 2026. Its manifest records 154,752 station-hours for the 31-station cohort, 126,695 release-qualified labels, 37,582 supported zero counts, and 126,168 rows that also meet the weather eligibility rule. The final pinned release records a December 3 fit cutoff and 126,168 matched fitting rows. The temporal evaluation for September includes 20,819 scored station-hours. The data release receipt and a five-minute issue buffer constrain the training process so a trip count is not used before it would have been available.
+
+# System design
+
+The pipeline is divided into preparation, training, scoring and reporting. Preparation stages monthly archives, verifies file identity and checksums, aggregates rides, applies release and operation rules, joins archived forecasts and writes a compact panel with a station map and manifest. Training reads this prepared panel, evaluates candidate models against a simple baseline and saves versioned model files. The pinned bundle contains the LightGBM text models, demand curves, station list and manifest; the model binary is stored in the Unity Catalog exports volume rather than Git.
+
+At scoring time, the hourly Databricks job loads the bundle and requests the next target hour's weather. For each of the 31 stations, it assembles calendar and station-history features, selects the weather-enabled prediction when valid weather is available, and otherwise uses the calendar model. Predictions are kept nonnegative. Before writing, the task checks that the model version and cohort match the release configuration. It writes an auditable batch to `citibike_project.team_6.team6_station_hourly_forecasts`, then reads back the saved rows and fails if the count or station IDs differ from the expected 31.
+
+| Stage | Input | Output and check |
+|---|---|---|
+| Monthly source preparation | Citi Bike trip archive, station-operation evidence, archived weather | Release-checked station-hour panel and cohort manifest |
+| Model fit and temporal evaluation | Prepared panel and release cutoff | Versioned LightGBM bundle, baseline comparison and metrics |
+| Hourly scoring | Pinned model, station map, current weather forecast | 31 next-hour estimates saved to the Team 6 forecast table |
+| Reporting and refresh | Forecast log, Databricks job history, mature trip labels | Coverage and outcome views; monthly candidate evaluation when source checks pass |
+
+Each saved forecast row carries a station ID, UTC target hour and issue time, model name/version and bundle version, the requested and used model, a predicted count, the training-only typical count and the weather fields used. The row also records weather receipt time and source. This gives a reviewer enough lineage to distinguish a weather prediction from a calendar fallback and to join the estimate to a later released count.
+
+The reporting setup defines scheduled-hour coverage and joins matured labels to past forecasts. Its design makes a distinction between a one-time manual run and a periodic scheduled run. This matters: seeing 31 rows in a successful smoke test confirms that the scoring path can work, but it does not prove recurring uptime or forecast accuracy over a production window.
+
+# Machine-learning components
+
+The selected estimator is LightGBM with a Poisson objective, a natural choice for nonnegative count targets. It includes station identity, local hour, day of week, month, day of year, weekend and holiday features. The weather-enabled model adds temperature and precipitation variables and wind. A demand curve stores the training-period mean for each station, weekday and hour and supplies a fallback for sparse cells. The model bundle also contains a calendar-only version so a temporary weather outage does not have to stop all station scoring.
+
+The baseline is the historical average for the same station, weekday and hour. It is intentionally hard to beat: it captures recurring station patterns without a complex model. Training uses only mature, eligible labels and selects candidate settings with Poisson loss. The final release is pinned as `20261203T123817094397Z-lightgbm`, so an hourly run can be tied to a specific set of model files and not just an alias that may change.
+
+On September's 20,819 evaluation station-hours, the weather LightGBM achieved MAE 2.111 departures per hour, compared with 2.139 for the baseline. Weighted Poisson loss was 1.669 for LightGBM and 1.717 for the baseline. RMSE was 3.395 for LightGBM and 3.393 for the baseline. These are mixed but modest results: MAE and weighted Poisson loss favored the model, while RMSE was effectively tied. We therefore do not claim the model dominates the baseline for every loss or station.
+
+A separate October candidate evaluation produced MAE 1.90844 compared with 1.90470 for its baseline. That candidate did not improve on MAE, and the monthly training workflow had not completed successfully in the latest execution record. It was not treated as a replacement release. November's official trip archive was staged in the refresh design to verify October outcomes. To train on November targets, the team would need a complete November panel after those labels are published and a separate evaluation window; using November to verify October does not itself mean the model has trained on November.
+
+# Application demonstration
+
+The operational output is a station-hour forecast record, not just a notebook metric. The row contains the station ID, target hour in UTC, issue time, requested model, model actually used, version and predicted departures. This lets an operator compare expected starts by station and lets the data team join later observations after trip releases. The same table is the input to reporting views for job history, missing stations, weather freshness, fallbacks and eventual absolute error.
+
+The class-workspace smoke run on December 17, 2026 wrote all 31 expected station predictions for target hour 23:00 UTC, with no missing stations, weather errors or calendar fallbacks. It demonstrated that the pinned bundle, volume paths, current weather lookup and Delta readback could work together for one Run Now execution. The dashboard-quality application is therefore the forecast table and its reporting views; a recurring user-facing monitor was not evidenced in the available deployment record.
+
+# Deployment status and limitations
+
+The class jobs are defined in the Team 6 bundle. The hourly scoring schedule was configured for :10 UTC but remained paused in the latest verified status. The course project specification calls for deployment beginning November 16 and four weeks of monitored production performance; a single one-time run does not meet that requirement. The monthly refresh's last available run failed before training because it could not find the operations reporting view. A reporting setup job is now defined, but this document does not claim a successful setup run or a subsequent training refresh.
+
+The project also needs to verify the course requirement to publish an additional documented dataset to the shared catalog and make it readable by other teams. Trip and weather sources are external, but the team has not confirmed that a qualifying shared table is documented and accessible to another group. The output forecast table alone is not proof of that data-sharing requirement.
+
+Other limitations shape interpretation. The model forecasts served trip starts, not latent demand or stockouts. Weather resolution is coarser than station spacing. Historical station operation and archive publication time can be imperfect. Seasonal patterns may change; the September result does not guarantee winter performance. The selected cohort is small and not a random sample of all Citi Bike stations. An operational model should therefore be monitored by station and season, and retrained only after a candidate improves on an explicit baseline using release-safe data.
+
+# Conclusion and reflection
+
+Team 6 delivered a versioned next-hour count forecast and validated its scoring path in the class workspace. The main modeling result is a small advantage over a simple historical baseline on MAE and weighted Poisson loss, with essentially tied RMSE. That is enough to show a useful prototype, not enough to claim a dependable production service. We learned that data eligibility and release timing matter as much as model choice: missing labels cannot safely be called zero, and a forecast should only use weather that could have been available at issue time.
+
+The remaining work is operational and evidentiary. The reporting views must be initialized and the training refresh completed; the external shared-catalog dataset and cross-team access must be confirmed; and the hourly schedule must run long enough to measure the four-week production period required by the course. Until those steps are evidenced, our conclusion is that the system is deployable in design and has passed a one-hour smoke check, while production reliability and post-deployment accuracy remain unproven.
+
+## References
+
+- DATA 622, [Project: ML in Production](https://georgehagstrom.github.io/DATA622Fall2026/assignments/project.html).
+- Citi Bike, [System Data](https://citibikenyc.com/system-data).
+- General Bikeshare Feed Specification, [Get started](https://gbfs.org/get-started/).
+- Open-Meteo, [Historical Forecast API](https://open-meteo.com/en/docs/historical-forecast-api).
+- Team 6 source, job and release files are under `teams/team-6/` in the project repository.
