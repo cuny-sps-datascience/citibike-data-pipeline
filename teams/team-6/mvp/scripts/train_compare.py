@@ -1,5 +1,5 @@
 """
-Team 6 MVP — model 1 (calendar) vs model 2 (calendar + forecast weather) on IDENTICAL rows.
+Team 6 MVP: model 1 (calendar), model 2 (calendar + forecast weather) and model 3 (calendar + weather + subway distance) on IDENTICAL rows.
 
     python3 teams/team-6/mvp/scripts/train_compare.py
 
@@ -8,6 +8,10 @@ mvp_data.build_common_frame(): common-window splits, known label, usable weather
 model 1 and model 2 is the five weather columns. Each model is trained with several seeds so a difference
 smaller than seed-to-seed noise isn't read as a weather effect. Model choice is made on VALIDATION; test is
 reported once for the two final models. Writes model2/.
+
+Model 3 is model 2 + dist_subway_m feature. Trained and scored on the same rows. The last
+printout compares model 2 with model 3. Rows whose
+station has no distance are reported instead of just being dropped.
 """
 import json, sys, warnings
 from pathlib import Path
@@ -15,7 +19,8 @@ import numpy as np, pandas as pd, lightgbm as lgb
 from sklearn.metrics import mean_absolute_error, mean_squared_error, mean_poisson_deviance
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mvp_data import MVP_ROOT, SPLITS_COMMON, FEATURES, WEATHER_FEATURES, TARGET, HORIZONS, build_common_frame
+from mvp_data import (MVP_ROOT, SPLITS_COMMON, FEATURES, SUBWAY_FEATURES, WEATHER_FEATURES, TARGET, HORIZONS,
+                      build_common_frame, attach_subway_distance)
 warnings.filterwarnings("ignore")
 
 OUT = MVP_ROOT / "model2"; OUT.mkdir(exist_ok=True)
@@ -24,6 +29,10 @@ MODELS = {"model1_calendar": FEATURES, "model2_calendar_weather": FEATURES + WEA
 WET = 0.005                                    # forecast precipitation (in) above which an hour counts as "wet"
 
 df = build_common_frame()
+with warnings.catch_warnings():               
+    warnings.simplefilter("always")
+    df = attach_subway_distance(df)           
+df["station_id"] = df.station_id.astype("category")
 parts = {k: df[df.split == k] for k in SPLITS_COMMON}
 print({k: len(v) for k, v in parts.items()})
 
@@ -107,3 +116,16 @@ for split in ("validation", "test"):
         print(f"{sl.replace('station::',''):34s} {b['mae']:6.3f}/{b['rmse']:6.3f}  {m1['mae']:6.3f}/{m1['rmse']:6.3f}  "
               f"{m2['mae']:6.3f}/{m2['rmse']:6.3f}  {100*(m2['mae']/m1['mae']-1):+7.1f}%   n={d['baseline']['rows']:,}")
 print("\nmodel 2 share of total gain by feature:", report["model2_gain_importance"])
+
+
+# ----- model 3 = model 2 + dist_subway_m same rows --------------------------------
+M2 = "model2_calendar_weather"
+FEATS3 = MODELS[M2] + SUBWAY_FEATURES
+fits3 = [fit(FEATS3, s) for s in SEEDS]
+for split in ("validation", "test"):
+    fr = parts[split]; y = fr[TARGET].to_numpy(dtype=float); no_dist = fr.dist_subway_m.isna()
+    mae2 = [s["mae"] for s in seed_scores[M2][split]]
+    mae3 = [score(y, m.predict(fr[FEATS3]))["mae"] for m in fits3]
+    print(f"\n=== {split.upper()}: model 2 (without distance) vs model 3 (with), identical {len(fr):,} rows ===")
+    print(f"{int(no_dist.sum()):,} rows ({no_dist.mean():.1%}) have no distance: {sorted(fr.loc[no_dist, 'station_id'].astype(str).unique())}")
+    print(f"MAE over {len(SEEDS)} seeds: without {np.mean(mae2):.3f} +/- {np.std(mae2):.3f}   with {np.mean(mae3):.3f} +/- {np.std(mae3):.3f}")
