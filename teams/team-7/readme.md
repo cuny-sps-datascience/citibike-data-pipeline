@@ -94,3 +94,30 @@ During the earlier Free Edition production test, the pipeline generated 11,588 p
 ## Conclusion
 
 The station-only logistic regression model was selected for production because it performed slightly better than the weather-enhanced model. The original pipeline was tested in Free Edition, and the classroom version has been configured for 30-minute scoring and HTML publishing. Classroom execution remains to be validated.
+
+
+## Final Project Documentation
+
+The following documents constitute the final DATA 622
+project documentation submitted on December 18, 2026.
+
+- [Model Card](MODEL_CARD.md) — Model development, intended use, evaluation metrics, and limitations.
+- [Dataset Datasheet](DATASHEET.md) — Data sources, composition, collection, and intended uses.
+- [Production Runbook](RUNBOOK.md) — Production architecture, scheduling, monitoring, and troubleshooting.
+- [Technical Whitepaper](WHITEPAPER.md) — Comprehensive project report, methodology, deployment, results, and reflection.
+
+## Final Deployment Status
+
+The classroom SQL prediction pipeline is operational
+and scheduled to execute every 30 minutes.
+
+Initial deployment generated 4,569 predictions across
+two observation cycles.
+
+The HTML publishing component has been prepared but
+publication remains pending due to classroom compute
+and storage access restrictions.
+
+Historical model performance is documented separately
+from the SQL fallback, whose predictive performance
+has not yet been independently validated.
