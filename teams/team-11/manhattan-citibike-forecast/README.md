@@ -31,6 +31,8 @@ The Databricks Tweedie model with the correction lowered June MAE from **2.8934 
 
 ## Class submission documentation
 
+- Final project write-up ([PDF](DATA622_final_project_writeup.pdf), [HTML download](DATA622_final_project_writeup.html), [Quarto source](DATA622_final_project_writeup.qmd))
+
 - [Model card](MODEL_CARD.md)
 - [Datasheet](DATASHEET.md)
 - [Production runbook](RUNBOOK.md)

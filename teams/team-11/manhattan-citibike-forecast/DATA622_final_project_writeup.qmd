@@ -1,0 +1,58 @@
+---
+title: "The Next Three Hours of Citi Bike in Manhattan"
+subtitle: "DATA 622 Final Project"
+author: "Farhod Ibragimov"
+lang: en
+format:
+  html:
+    theme: default
+    toc: true
+    toc-depth: 1
+    embed-resources: true
+  pdf:
+    pdf-engine: pdflatex
+    documentclass: scrartcl
+    papersize: letter
+    fontsize: 11pt
+    geometry:
+      - margin=0.8in
+    colorlinks: true
+---
+
+Let's imagine two Citi Bike docks on a weekday morning. The one close by an area of office buildings gets busy during the evening commute. The other, for example close to a residential, sees its most bike rentals early and later in the day. Even with the same weather, the next three hours could look very different at those two docks. I built a forecast model that estimates how many rentals will start at each eligible Manhattan dock in each of the next three hours.
+
+# What comes in every hour
+
+Databricks schedules the hourly forecast at five minutes past each hour. The scoring notebook uses the scheduled trigger time to anchor the forecast, then reads Citi Bike's GBFS station feeds for dock locations and rental status. It scores Manhattan docks that are open and operational for rentals and have been reported recently. Open-Meteo supplies forecast temperature and precipitations, and the notebook adds local calendar features such as the hour and day of week.
+
+The XGboost with Tweedie loss model produces three predictions per each dock, one for each upcoming hour. The job writes produced forecasts to a Delta table with the target hours, model version, and the weather forecast it used. The dashboard reads those saved predictions. For training and historical replay, to avoid data leakage I used archived weather forecasts (not observed weather) available at the forecast time. I trained through April 2026, used May to choose the model, and held out June for testing.
+
+# What made the forecasts better?
+
+I started with a Poisson XGBoost model that averaged 2.459 rentals of error per dock-hour on the May validation set. I wanted to see whether the model could learn more about when each dock gets busy and where it's located.
+
+First, I grouped docks into eight clusters based on their weekly rental patterns. I used historical departures to capture the share of rentals that happened at each hour of the week. That let two docks with similar rush hours fall into the same group even if one handled far more rentals. I built the clusters using only training data. Adding them brought May's mean absolute error down to 2.443 rentals per dock-hour.
+
+Next, I tested a set of location features, including each dock's latitude and longitude, alongside the weekly rental clusters. Adding those features brought May's mean absolute error from 2.443 to 2.440 rentals per dock-hour.
+
+So the bigger improvement came from changing the training objective. With the same inputs in both runs, switching XGBoost from Poisson to Tweedie brought May's error from 2.440 to 2.308. I then applied an adjustment based on how far each dock's past rentals differed from what the model expected for that month's weather and calendar. The adjustment loses half its weight every 30 days and lowered May's error to 2.298 rentals per dock-hour.
+
+# How the model learns from new trips
+
+Citi Bike publishes detailed trip records in monthly batches, so the actual rental counts arrive after the forecasts are issued. A separate Databricks job checks the public trip archive daily at 8:15 a.m. Eastern time. After ingestion, a verification task matches actual departures to saved forecasts by dock and hour. When a fully ingested release provides enough usable overlap, the retraining task compares a new candidate with the live model on the same held-out hours and logs the results in MLflow. The approved model keeps serving forecasts until a candidate is manually approved and promoted.
+
+# What held up in June and October?
+
+On the June test set, the original Poisson baseline missed by 2.89 rentals per dock-hour on average. The Databricks Tweedie model with the fading adjustment brought that down to 2.69, a reduction of about 7%. Total rental predictions also moved closer to what riders did. Depending on the forecast horizon, Poisson came in about 11% low, while Tweedie came in about 6% low. Manhattan's actual amount of rentals was still higher than the model expected.
+
+I also replayed October on the same dock-hours for both models. A frozen Tweedie candidate averaged 2.47 rentals of error per dock-hour, compared with 2.66 for the saved Poisson forecasts. That replay covered roughly 1.47 million matched forecasts across 676 docks. On the dashboard, a reader can choose a dock and date range and see which peaks the models caught and which ones they missed.
+
+# Taking the model live
+
+Before switching, I ran Tweedie alongside Poisson for 24 hours. Both covered the same 47,838 forecasts, and all 24 runs succeeded. A rollback rehearsal confirmed that a retry preserved forecasts already published for that hour. Tweedie model began issuing live forecasts on December 5, 2026.
+
+# From the class job to a public dashboard
+
+In the DATA 622 class workspace, Team 11's hourly job runs the scoring notebook, then exports forecasts to Amazon S3 as Parquet files grouped by UTC date. The files include each dock, forecast issue and target times, the prediction horizon, expected rentals, and model ID. I verified that the December 16 file was publicly reachable.
+
+We built a browser dashboard around those files. It opens on the latest available one-hour-ahead forecast, checks S3 for updates every five minutes, and lets readers select a dock or play through forecast hours on the map. Where the earlier files are available, it compares the forecast with the same hour last week. The class repo merged the one-time notebook that publishes the HTML. The existing hourly export supplies the page with fresh data.
